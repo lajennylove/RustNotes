@@ -5,13 +5,100 @@
 use super::Shell;
 use app_core::reading::{self, Reading, Target};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, ImageSource, IntoElement, SharedString, Styled,
-    Window, div,
+    AnyElement, AnyView, AppContext as _, Context, Entity, Hsla, ImageSource, IntoElement,
+    ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px, rgb,
 };
-use gpui_component::text::{TaskToggleEvent, TextView, TextViewState};
+use gpui_component::ActiveTheme as _;
+use gpui_component::text::{MarkdownExtensions, TaskToggleEvent, TextView, TextViewState};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
+
+/// Longest note text shown in a hover preview, in bytes.
+const PREVIEW_LIMIT: usize = 6000;
+
+/// A colour per callout type (the first name of each `CALLOUT_KINDS` entry).
+fn callout_color(kind: &str) -> Hsla {
+    let hex = match kind {
+        "abstract" | "tip" => 0x06b6d4,
+        "success" => 0x22c55e,
+        "question" | "warning" => 0xf59e0b,
+        "failure" | "danger" | "bug" => 0xef4444,
+        "example" => 0x8b5cf6,
+        "quote" => 0x9ca3af,
+        _ => 0x3b82f6,
+    };
+    rgb(hex).into()
+}
+
+/// The reading view's Markdown extensions: callouts as coloured blocks.
+static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    let mut ext = MarkdownExtensions::default();
+    for names in reading::CALLOUT_KINDS {
+        let color = callout_color(names[0]);
+        ext = ext.block_surface(names[0], move |_, _| {
+            div()
+                .px_4()
+                .py_3()
+                .rounded_md()
+                .border_l_4()
+                .border_color(color)
+                .bg(color.opacity(0.1))
+        });
+    }
+    ext
+});
+
+/// Maps `rn:file/` image URLs to files in the vault.
+fn image_resolver(root: PathBuf) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
+    move |uri| match reading::parse_url(uri.as_ref()) {
+        Target::File { path, .. } => {
+            let mut abs = root.clone();
+            abs.extend(path.split('/'));
+            ImageSource::from(abs)
+        }
+        _ => ImageSource::from(uri.to_string()),
+    }
+}
+
+fn is_image(path: &str) -> bool {
+    let ext = path
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "svg" | "webp" | "avif"
+    )
+}
+
+/// The small window shown while the pointer rests on a link.
+struct LinkPreview {
+    state: Entity<TextViewState>,
+    root: PathBuf,
+}
+
+impl Render for LinkPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .w(px(480.))
+            .max_h(px(360.))
+            .overflow_hidden()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .shadow_lg()
+            .p_3()
+            .child(
+                TextView::new(&self.state)
+                    .markdown_extensions(EXTENSIONS.clone())
+                    .image_source(image_resolver(self.root.clone())),
+            )
+    }
+}
 
 /// A rendered note, kept until its text changes.
 pub(super) struct ReadingCache {
@@ -99,16 +186,26 @@ impl Shell {
         let task_source = path.to_string();
         let task_reading = cache.reading.clone();
         let root: PathBuf = self.vault.root().to_path_buf();
+        let weak_tip = weak.clone();
+        let tip_root = root.clone();
         TextView::new(&cache.view)
             .size_full()
             .p_6()
-            .image_source(move |uri| match reading::parse_url(uri.as_ref()) {
-                Target::File { path, .. } => {
-                    let mut abs = root.clone();
-                    abs.extend(path.split('/'));
-                    ImageSource::from(abs)
-                }
-                _ => ImageSource::from(uri.to_string()),
+            .markdown_extensions(EXTENSIONS.clone())
+            .image_source(image_resolver(root))
+            .link_tooltip(move |url, _window, cx| {
+                let markdown = weak_tip
+                    .upgrade()
+                    .map(|shell| shell.read(cx).preview_markdown(url))
+                    .unwrap_or_default();
+                let root = tip_root.clone();
+                let view: AnyView = cx
+                    .new(|cx| LinkPreview {
+                        state: cx.new(|cx| TextViewState::markdown(&markdown, cx)),
+                        root,
+                    })
+                    .into();
+                view
             })
             .on_link_click(move |url: &SharedString, e, window, cx| {
                 let m = e.modifiers();
@@ -125,6 +222,42 @@ impl Shell {
                 });
             })
             .into_any_element()
+    }
+
+    /// What the hover preview of a reading-view link shows.
+    fn preview_markdown(&self, url: &str) -> String {
+        match reading::parse_url(url) {
+            Target::File { path, subpath } if super::files::is_note(&path) => {
+                let text = match self.docs.get(&path) {
+                    Some(open) => Some(open.doc.text().to_string()),
+                    None => self
+                        .vault
+                        .resolve(&path)
+                        .ok()
+                        .and_then(|abs| std::fs::read_to_string(abs).ok()),
+                };
+                let Some(text) = text else {
+                    return format!("{} could not be read.", reading::escape(&path));
+                };
+                let text = match subpath.and_then(|sub| reading::section(&text, &sub)) {
+                    Some(range) => &text[range],
+                    None => &text[..],
+                };
+                let mut end = text.len().min(PREVIEW_LIMIT);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.render_reading(&path, &text[..end]).markdown
+            }
+            Target::File { path, .. } if is_image(&path) => format!("![]({url})"),
+            Target::File { path, .. } => reading::escape(&path),
+            Target::Missing { target } => format!(
+                "**{}** does not exist yet. Click to create it.",
+                reading::escape(&target)
+            ),
+            Target::Tag(tag) => format!("Click to search for **\\#{}**.", reading::escape(&tag)),
+            Target::External(url) => reading::escape(&url),
+        }
     }
 
     fn follow_target(

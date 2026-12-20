@@ -120,7 +120,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Escapes text for use inside a Markdown link label or emphasis.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if "\\`*_[]<>#|~=$".contains(c) {
@@ -354,6 +354,33 @@ pub fn section(text: &str, subpath: &str) -> Option<Range<usize>> {
 
 /// `> [!type]± Title` lines become `> **Title**`, as Obsidian shows a callout
 /// (code blocks are left alone).
+/// Obsidian's callout types (Help: "Callouts"), each with its aliases;
+/// the first name is the one the reading view styles.
+pub const CALLOUT_KINDS: &[&[&str]] = &[
+    &["note"],
+    &["abstract", "summary", "tldr"],
+    &["info"],
+    &["todo"],
+    &["tip", "hint", "important"],
+    &["success", "check", "done"],
+    &["question", "help", "faq"],
+    &["warning", "caution", "attention"],
+    &["failure", "fail", "missing"],
+    &["danger", "error"],
+    &["bug"],
+    &["example"],
+    &["quote", "cite"],
+];
+
+/// The styled type of a callout; unknown types look like notes, as in
+/// Obsidian.
+pub fn callout_kind(kind: &str) -> &'static str {
+    CALLOUT_KINDS
+        .iter()
+        .find(|names| names.iter().any(|n| n.eq_ignore_ascii_case(kind)))
+        .map_or("note", |names| names[0])
+}
+
 fn callouts(text: &str, doc: &ofm::Document) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let mut fence: Option<&str> = None;
@@ -427,10 +454,15 @@ fn callouts(text: &str, doc: &ofm::Document) -> Vec<(Range<usize>, String)> {
         };
         // The title is its own paragraph, so the body starts below it.
         let markers = line[..i].trim_end();
-        out.push((
-            base + i..base + line.len(),
-            format!("**{}**\n{markers}", escape(&title)),
-        ));
+        // A top-level callout becomes a styled block (`[!kind]` alone on
+        // its line); nested ones stay quotes with a bold title.
+        let top = markers == ">";
+        let text = if top {
+            format!("[!{}]\n> **{}**\n>", callout_kind(kind), escape(&title))
+        } else {
+            format!("**{}**\n{markers}", escape(&title))
+        };
+        out.push((base + i..base + line.len(), text));
     }
     out
 }
@@ -528,13 +560,13 @@ mod tests {
         let load = |_: &str| None;
         let cx = cx_with(&table, &load);
         let r = render(
-            "> [!warning]- Careful\n> body\n\n> [!tip]\n> x\n",
+            "> [!caution]- Careful\n> body\n\n> [!custom]\n> x\n\n> > [!tip]\n> > y\n",
             "A.md",
             &cx,
         );
         assert_eq!(
             r.markdown,
-            "> **Careful**\n>\n> body\n\n> **Tip**\n>\n> x\n"
+            "> [!warning]\n> **Careful**\n>\n> body\n\n> [!note]\n> **Custom**\n>\n> x\n\n> > **Tip**\n> >\n> > y\n"
         );
     }
 }
