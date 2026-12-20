@@ -1,7 +1,7 @@
 //! Obsidian-Flavored Markdown scanner.
 //!
 //! This is the fast, read-only pass the index uses: it finds frontmatter, links,
-//! embeds, tags, headings and block ids, with byte ranges into the source. It skips
+//! embeds, tags, headings, block ids, `%%comments%%` and `==highlights==`, with byte ranges into the source. It skips
 //! code (fenced and inline), `%%comments%%` and `$$math$$` blocks, like Obsidian.
 //! The editor will use an incremental tree-sitter parse later; both must agree on
 //! these results, which the fixture tests pin down.
@@ -10,7 +10,7 @@ use std::ops::Range;
 
 /// Bump whenever [`parse`] output changes for the same input, so caches of
 /// parsed documents (the index's warm-start cache) are thrown away.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
@@ -77,6 +77,10 @@ pub struct Document {
     pub tags: Vec<Tag>,
     pub headings: Vec<Heading>,
     pub block_ids: Vec<BlockId>,
+    /// `%%comments%%`, delimiters included (to the end of the note if unclosed).
+    pub comments: Vec<Range<usize>>,
+    /// `==highlights==`, delimiters included.
+    pub highlights: Vec<Range<usize>>,
 }
 
 impl Document {
@@ -98,7 +102,8 @@ pub fn parse(src: &str) -> Document {
     let body_start = parse_frontmatter(src, &mut doc);
 
     let mut fence: Option<(u8, usize)> = None;
-    let mut in_comment = false;
+    // Start of an open `%%` comment.
+    let mut comment: Option<usize> = None;
     let mut in_math = false;
     let mut offset = body_start;
 
@@ -122,7 +127,7 @@ pub fn parse(src: &str) -> Document {
 
         let indent = line.len() - line.trim_start_matches(' ').len();
         let mut start = 0;
-        if !in_comment && indent <= 3 {
+        if comment.is_none() && indent <= 3 {
             let trimmed = &line[indent..];
             if let Some(f) = fence_open(trimmed) {
                 fence = Some(f);
@@ -148,13 +153,16 @@ pub fn parse(src: &str) -> Document {
             }
         }
 
-        let was_in_comment = in_comment;
-        scan_inline(line, base, start, &mut in_comment, &mut doc);
-        if !was_in_comment && !in_comment {
+        let was_in_comment = comment.is_some();
+        scan_inline(line, base, start, &mut comment, &mut doc);
+        if !was_in_comment && comment.is_none() {
             if let Some(block) = block_id(line, base) {
                 doc.block_ids.push(block);
             }
         }
+    }
+    if let Some(start) = comment {
+        doc.comments.push(start..src.len());
     }
     doc
 }
@@ -371,29 +379,56 @@ fn code_span_end(b: &[u8], from: usize, n: usize) -> Option<usize> {
     None
 }
 
-fn scan_inline(line: &str, base: usize, from: usize, in_comment: &mut bool, doc: &mut Document) {
+fn scan_inline(
+    line: &str,
+    base: usize,
+    from: usize,
+    comment: &mut Option<usize>,
+    doc: &mut Document,
+) {
     let b = line.as_bytes();
     let mut i = from;
-    if *in_comment {
+    if let Some(start) = *comment {
         match line[i..].find("%%") {
             Some(p) => {
                 i += p + 2;
-                *in_comment = false;
+                doc.comments.push(start..base + i);
+                *comment = None;
             }
             None => return,
         }
     }
+    // Where the closing `==` of an open highlight is.
+    let mut highlight_close: Option<usize> = None;
     while i < b.len() {
         match b[i] {
+            b'=' if highlight_close == Some(i) => {
+                highlight_close = None;
+                i += 2;
+            }
+            b'=' if b.get(i + 1) == Some(&b'=') && highlight_close.is_none() => {
+                // Obsidian: `==text==` on one line, text not empty.
+                match line[i + 2..].find("==") {
+                    Some(p) if p > 0 => {
+                        doc.highlights.push(base + i..base + i + 2 + p + 2);
+                        highlight_close = Some(i + 2 + p);
+                        i += 2;
+                    }
+                    _ => i += 2,
+                }
+            }
             b'\\' => i += 2,
             b'`' => {
                 let n = run_len(b, i, b'`');
                 i = code_span_end(b, i + n, n).unwrap_or(i + n);
             }
             b'%' if b.get(i + 1) == Some(&b'%') => match line[i + 2..].find("%%") {
-                Some(p) => i += 2 + p + 2,
+                Some(p) => {
+                    doc.comments.push(base + i..base + i + 2 + p + 2);
+                    i += 2 + p + 2;
+                }
                 None => {
-                    *in_comment = true;
+                    *comment = Some(base + i);
                     return;
                 }
             },

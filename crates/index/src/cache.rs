@@ -139,6 +139,12 @@ impl Out {
             self.str(&b.id);
             self.range(&b.range);
         }
+        for ranges in [&d.comments, &d.highlights] {
+            self.uint(ranges.len() as u64);
+            for r in ranges {
+                self.range(r);
+            }
+        }
     }
 }
 
@@ -258,12 +264,18 @@ impl<'a> In<'a> {
                 })
             })
             .collect::<Option<_>>()?;
+        let n = self.count()?;
+        let comments = (0..n).map(|_| self.range()).collect::<Option<_>>()?;
+        let n = self.count()?;
+        let highlights = (0..n).map(|_| self.range()).collect::<Option<_>>()?;
         Some(Document {
             frontmatter,
             links,
             tags,
             headings,
             block_ids,
+            comments,
+            highlights,
         })
     }
 }

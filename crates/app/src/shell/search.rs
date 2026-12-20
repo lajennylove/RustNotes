@@ -103,15 +103,20 @@ fn run(live: &live::LiveVault, query: &str) -> Result<(Vec<SearchHit>, usize, Du
 impl Shell {
     pub(super) fn on_search_input(
         &mut self,
-        input: &Entity<InputState>,
+        _input: &Entity<InputState>,
         event: &InputEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(event, InputEvent::Change) {
-            return;
+        if matches!(event, InputEvent::Change) {
+            self.run_search(cx);
         }
-        let query = input.read(cx).value().to_string();
+    }
+
+    /// Searches for what the search box holds (after a short pause, so
+    /// typing does not start a search per key).
+    pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
         if query.trim().is_empty() {
             self.search_task = None;
             self.search = Default::default();

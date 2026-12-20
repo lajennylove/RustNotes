@@ -169,3 +169,18 @@ fn frontmatter_properties() {
     assert_eq!(get("nested").values, ["a: 1"]);
     assert_eq!(props.len(), 10);
 }
+
+#[test]
+fn comment_and_highlight_ranges() {
+    let src = "a %%one%% b ==hi [[L]]== c\n%%\nblock [[Hidden]]\n%%\n`==code==` ==x==\n%%open";
+    let doc = parse(src);
+    let text = |r: &std::ops::Range<usize>| &src[r.clone()];
+    let comments: Vec<&str> = doc.comments.iter().map(text).collect();
+    assert_eq!(comments, ["%%one%%", "%%\nblock [[Hidden]]\n%%", "%%open"]);
+    let highlights: Vec<&str> = doc.highlights.iter().map(text).collect();
+    assert_eq!(highlights, ["==hi [[L]]==", "==x=="]);
+    // Links inside highlights still count; links in comments do not.
+    assert_eq!(targets(src).len(), 1);
+    // `====` is not a highlight.
+    assert!(parse("a ==== b").highlights.is_empty());
+}

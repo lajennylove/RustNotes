@@ -1,0 +1,540 @@
+//! Reading view: turns a note's Obsidian-Flavored Markdown into plain
+//! CommonMark (+ GFM) that a Markdown renderer can show, as Obsidian's reading
+//! view does. UI-agnostic: links become `rn:` URLs that [`parse_url`] reads
+//! back, and embedded notes are inlined through a loader.
+//!
+//! Every byte copied from the note is mapped back to its source offset
+//! ([`Reading::source_offset`]), so a click on a task checkbox can edit the
+//! right bytes. Text that comes from elsewhere (embeds, rewritten links) has
+//! no source offset.
+
+use crate::links;
+use resolve::{LinkTable, encode_uri_component};
+use std::ops::Range;
+
+/// How deep note embeds nest (Obsidian stops at a similar depth).
+const MAX_EMBED_DEPTH: usize = 3;
+
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
+
+/// What the reading view needs to resolve links and embeds.
+pub struct Context<'a> {
+    pub table: &'a LinkTable,
+    /// The text of a vault file, for note embeds.
+    pub load: &'a dyn Fn(&str) -> Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    /// Frontmatter properties, shown above the text.
+    pub properties: Vec<ofm::Property>,
+    pub markdown: String,
+    /// Copied runs: (output start, source start, length), in order.
+    map: Vec<(usize, usize, usize)>,
+}
+
+impl Reading {
+    /// The note offset that produced output offset `out`, if it was copied.
+    pub fn source_offset(&self, out: usize) -> Option<usize> {
+        let i = self
+            .map
+            .partition_point(|&(o, _, _)| o <= out)
+            .checked_sub(1)?;
+        let (o, s, len) = self.map[i];
+        (out < o + len).then_some(s + out - o)
+    }
+}
+
+/// Where a link in the reading view goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A note (or other vault file) and an optional `#heading` / `#^block`.
+    File {
+        path: String,
+        subpath: Option<String>,
+    },
+    /// An unresolved link: following it creates the note, as in Obsidian.
+    Missing { target: String },
+    /// A `#tag`: opens a tag search.
+    Tag(String),
+    /// Anything else (web links): open outside the app.
+    External(String),
+}
+
+/// Reads back a URL written by [`render`].
+pub fn parse_url(url: &str) -> Target {
+    let decode = percent_decode;
+    if let Some(rest) = url.strip_prefix("rn:file/") {
+        let (path, sub) = match rest.split_once('#') {
+            Some((p, s)) => (p, Some(decode(s))),
+            None => (rest, None),
+        };
+        Target::File {
+            path: decode(path),
+            subpath: sub,
+        }
+    } else if let Some(rest) = url.strip_prefix("rn:new/") {
+        Target::Missing {
+            target: decode(rest),
+        }
+    } else if let Some(rest) = url.strip_prefix("rn:tag/") {
+        Target::Tag(decode(rest))
+    } else {
+        Target::External(url.to_string())
+    }
+}
+
+fn file_url(path: &str, subpath: Option<&str>) -> String {
+    let mut url = format!(
+        "rn:file/{}",
+        path.split('/')
+            .map(encode_uri_component)
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    if let Some(s) = subpath {
+        url.push('#');
+        url.push_str(&encode_uri_component(s));
+    }
+    url
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Escapes text for use inside a Markdown link label or emphasis.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\`*_[]<>#|~=$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn is_image(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext.to_lowercase().as_str()))
+}
+
+/// Renders the note at `path` with text `text`.
+/// Properties come first, as a table, like Obsidian's properties view.
+pub fn render(text: &str, path: &str, cx: &Context) -> Reading {
+    let mut stack = vec![path.to_string()];
+    let mut r = render_inner(text, path, cx, &mut stack);
+    if !r.properties.is_empty() {
+        let mut table = String::from("| Property | Value |\n| --- | --- |\n");
+        for p in &r.properties {
+            let value = p.values.join(", ");
+            table.push_str(&format!(
+                "| {} | {} |\n",
+                escape(&p.key),
+                escape(&value).replace('\n', " ")
+            ));
+        }
+        table.push('\n');
+        for m in &mut r.map {
+            m.0 += table.len();
+        }
+        r.markdown.insert_str(0, &table);
+    }
+    r
+}
+
+fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -> Reading {
+    let doc = ofm::parse(text);
+    let properties = doc
+        .frontmatter
+        .as_ref()
+        .map(|f| ofm::properties(&f.raw))
+        .unwrap_or_default();
+
+    // Edits as (range in the note, replacement), applied in order.
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    if let Some(f) = &doc.frontmatter {
+        // Drop the line break after the closing `---` too.
+        let after = &text[f.range.end..];
+        let end = f.range.end
+            + if after.starts_with("\r\n") {
+                2
+            } else {
+                usize::from(after.starts_with('\n'))
+            };
+        edits.push((f.range.start..end, String::new()));
+    }
+    for r in &doc.comments {
+        edits.push((r.clone(), String::new()));
+    }
+    for b in &doc.block_ids {
+        // The space before `^id` goes too.
+        let start = text[..b.range.start].trim_end_matches([' ', '\t']).len();
+        edits.push((start..b.range.end, String::new()));
+    }
+    for h in &doc.highlights {
+        edits.push((h.start..h.start + 2, "<mark>".into()));
+        edits.push((h.end - 2..h.end, "</mark>".into()));
+    }
+    for t in &doc.tags {
+        edits.push((
+            t.range.clone(),
+            format!(
+                "[\\#{}](rn:tag/{})",
+                escape(&t.name),
+                encode_uri_component(&t.name)
+            ),
+        ));
+    }
+    for link in &doc.links {
+        let replacement = link_markdown(text, link, path, cx, stack);
+        edits.push((link.range.clone(), replacement));
+    }
+    edits.extend(callouts(text, &doc));
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut map = Vec::new();
+    let mut at = 0;
+    let copy = |out: &mut String, map: &mut Vec<(usize, usize, usize)>, range: Range<usize>| {
+        if !range.is_empty() {
+            map.push((out.len(), range.start, range.len()));
+            out.push_str(&text[range]);
+        }
+    };
+    for (range, replacement) in edits {
+        if range.start < at {
+            continue; // overlaps an earlier edit (for example a tag in a comment)
+        }
+        copy(&mut out, &mut map, at..range.start);
+        out.push_str(&replacement);
+        at = range.end;
+    }
+    copy(&mut out, &mut map, at..text.len());
+    Reading {
+        properties,
+        markdown: out,
+        map,
+    }
+}
+
+/// The text shown for a wikilink without an alias, like Obsidian.
+fn link_label(link: &ofm::Link) -> String {
+    match (&link.alias, link.target.is_empty(), &link.subpath) {
+        (Some(a), _, _) => a.clone(),
+        (None, true, Some(s)) => s.trim_start_matches('^').to_string(),
+        (None, false, Some(s)) => format!("{} > {s}", link.target),
+        (None, _, None) => link.target.clone(),
+    }
+}
+
+fn link_markdown(
+    text: &str,
+    link: &ofm::Link,
+    source: &str,
+    cx: &Context,
+    stack: &mut Vec<String>,
+) -> String {
+    let resolved = if link.target.is_empty() {
+        Some(source.to_string())
+    } else {
+        links::resolve_target(cx.table, &link.target, source)
+    };
+    let sub = link.subpath.as_deref();
+    let label = escape(&link_label(link));
+    let Some(path) = resolved else {
+        // Unresolved: shown as a link that creates the note.
+        let url = format!("rn:new/{}", encode_uri_component(&link.target));
+        let shown = if link.embed {
+            link.target.clone()
+        } else {
+            link_label(link)
+        };
+        return format!("[{}](<{url}>)", escape(&shown));
+    };
+    if !link.embed {
+        return format!("[{label}](<{}>)", file_url(&path, sub));
+    }
+    if is_image(&path) {
+        let alt = escape(resolve::basename(&path));
+        return format!("![{alt}](<{}>)", file_url(&path, None));
+    }
+    if !path.to_lowercase().ends_with(".md") {
+        let name = escape(resolve::basename(&path));
+        return format!("[{name}](<{}>)", file_url(&path, None));
+    }
+    // A note embed: inlined as a quote when it stands on its own line.
+    let line_start = text[..link.range.start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[link.range.end..]
+        .find('\n')
+        .map_or(text.len(), |i| link.range.end + i);
+    let alone = text[line_start..link.range.start].trim().is_empty()
+        && text[link.range.end..line_end].trim().is_empty();
+    let title = escape(&link_label(link));
+    let open = format!("[{title}](<{}>)", file_url(&path, sub));
+    if !alone || stack.len() >= MAX_EMBED_DEPTH || stack.contains(&path) {
+        return open;
+    }
+    let Some(body) = (cx.load)(&path) else {
+        return open;
+    };
+    let part = match sub {
+        Some(s) => match section(&body, s) {
+            Some(r) => body[r].to_string(),
+            None => return open,
+        },
+        None => body,
+    };
+    stack.push(path.clone());
+    let inner = render_inner(&part, &path, cx, stack);
+    stack.pop();
+    let mut quoted = format!("> **{open}**\n>\n");
+    for line in inner.markdown.trim_end().lines() {
+        if line.is_empty() {
+            quoted.push_str(">\n");
+        } else {
+            quoted.push_str("> ");
+            quoted.push_str(line);
+            quoted.push('\n');
+        }
+    }
+    quoted.trim_end().to_string()
+}
+
+/// The part of a note a `#heading` or `#^block` subpath points at: a heading
+/// with everything up to the next heading of the same or higher level, or the
+/// paragraph that carries the block id.
+pub fn section(text: &str, subpath: &str) -> Option<Range<usize>> {
+    let doc = ofm::parse(text);
+    if let Some(id) = subpath.strip_prefix('^') {
+        let b = doc.block_ids.iter().find(|b| b.id == id)?;
+        // Back to the start of the paragraph: a blank line or a heading ends it.
+        let floor = doc.frontmatter.as_ref().map_or(0, |f| f.range.end);
+        let mut start = text[..b.range.start].rfind('\n').map_or(0, |i| i + 1);
+        while start > floor {
+            let prev_start = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
+            let prev = text[prev_start..start].trim();
+            if prev.is_empty() || doc.headings.iter().any(|h| h.range.start == prev_start) {
+                break;
+            }
+            start = prev_start;
+        }
+        let start = start.max(floor);
+        let end = text[b.range.end..]
+            .find('\n')
+            .map_or(text.len(), |i| b.range.end + i);
+        return Some(start..end);
+    }
+    let start = links::locate(text, subpath)?;
+    let level = doc.headings.iter().find(|h| h.range.start == start)?.level;
+    let end = doc
+        .headings
+        .iter()
+        .find(|h| h.range.start > start && h.level <= level)
+        .map_or(text.len(), |h| h.range.start);
+    Some(start..end)
+}
+
+/// `> [!type]± Title` lines become `> **Title**`, as Obsidian shows a callout
+/// (code blocks are left alone).
+fn callouts(text: &str, doc: &ofm::Document) -> Vec<(Range<usize>, String)> {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    let body = doc.frontmatter.as_ref().map_or(0, |f| f.range.end);
+    for raw in text.split_inclusive('\n') {
+        let base = offset;
+        offset += raw.len();
+        if base < body {
+            continue;
+        }
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let trimmed = line.trim_start();
+        if let Some(f) = fence {
+            if trimmed.starts_with(f) {
+                fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            fence = Some("```");
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            fence = Some("~~~");
+            continue;
+        }
+        // Skip the quote markers.
+        let mut i = 0;
+        let b = line.as_bytes();
+        let mut quoted = false;
+        loop {
+            while i < b.len() && b[i] == b' ' {
+                i += 1;
+            }
+            if i < b.len() && b[i] == b'>' {
+                quoted = true;
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if !quoted || !line[i..].starts_with("[!") {
+            continue;
+        }
+        let Some(close) = line[i..].find(']') else {
+            continue;
+        };
+        let kind = &line[i + 2..i + close];
+        if kind.is_empty()
+            || !kind
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        {
+            continue;
+        }
+        let mut rest = &line[i + close + 1..];
+        rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
+        let title = rest.trim();
+        let title = if title.is_empty() {
+            let mut c = kind.chars();
+            c.next()
+                .map(|f| {
+                    f.to_uppercase()
+                        .chain(c.flat_map(char::to_lowercase))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            title.to_string()
+        };
+        // The title is its own paragraph, so the body starts below it.
+        let markers = line[..i].trim_end();
+        out.push((
+            base + i..base + line.len(),
+            format!("**{}**\n{markers}", escape(&title)),
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cx_with<'a>(table: &'a LinkTable, load: &'a dyn Fn(&str) -> Option<String>) -> Context<'a> {
+        Context { table, load }
+    }
+
+    #[test]
+    fn obsidian_syntax_becomes_plain_markdown() {
+        let table = LinkTable::new(["Home.md", "Ideas.md", "img/pic.png", "doc.pdf"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let src = "---\ntags: [a]\n---\n# Title\nSee [[Ideas#Later|later]], [[Ideas]] and [[Nope]].\n\
+                   Tagged #todo ==bright== %%hidden%% end ^blk\n![[pic.png]] ![[doc.pdf]]\n\
+                   ```\n[[Ideas]] #notatag\n```\n";
+        let r = render(src, "Home.md", &cx);
+        assert_eq!(r.properties[0].key, "tags");
+        assert_eq!(
+            r.markdown,
+            "| Property | Value |\n| --- | --- |\n| tags | a |\n\n# Title\nSee [later](<rn:file/Ideas.md#Later>), [Ideas](<rn:file/Ideas.md>) and \
+             [Nope](<rn:new/Nope>).\nTagged [\\#todo](rn:tag/todo) <mark>bright</mark>  end\n\
+             ![pic.png](<rn:file/img/pic.png>) [doc.pdf](<rn:file/doc.pdf>)\n```\n[[Ideas]] #notatag\n```\n"
+        );
+        assert_eq!(
+            parse_url("rn:file/img/pic.png"),
+            Target::File {
+                path: "img/pic.png".into(),
+                subpath: None
+            }
+        );
+        assert_eq!(
+            parse_url("rn:file/Ideas.md#Later%20on"),
+            Target::File {
+                path: "Ideas.md".into(),
+                subpath: Some("Later on".into())
+            }
+        );
+        assert_eq!(
+            parse_url("rn:new/My%20Note"),
+            Target::Missing {
+                target: "My Note".into()
+            }
+        );
+        assert_eq!(parse_url("rn:tag/a%2Fb"), Target::Tag("a/b".into()));
+        assert_eq!(
+            parse_url("https://x.y"),
+            Target::External("https://x.y".into())
+        );
+    }
+
+    #[test]
+    fn copied_text_maps_back_to_the_note() {
+        let table = LinkTable::new(["A.md"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let src = "---\nx: 1\n---\n- [ ] one [[A]]\n- [x] two\n";
+        let r = render(src, "A.md", &cx);
+        let task = r.markdown.find("[x]").unwrap();
+        assert_eq!(r.source_offset(task), Some(src.find("[x]").unwrap()));
+        let link = r.markdown.find("rn:file").unwrap();
+        assert_eq!(r.source_offset(link), None);
+    }
+
+    #[test]
+    fn note_embeds_are_quoted_and_sections_cut() {
+        let table = LinkTable::new(["A.md", "B.md"]);
+        let b = "intro\n## Part\nin part ^p1\n\nnext para\n## Other\nlater\n";
+        let load = move |p: &str| (p == "B.md").then(|| b.to_string());
+        let cx = cx_with(&table, &load);
+        let r = render("x\n![[B#Part]]\ny\n", "A.md", &cx);
+        assert_eq!(
+            r.markdown,
+            "x\n> **[B \\> Part](<rn:file/B.md#Part>)**\n>\n> ## Part\n> in part\n>\n> next para\ny\n"
+        );
+        let r = render("![[B#^p1]]", "A.md", &cx);
+        assert_eq!(
+            r.markdown,
+            "> **[B \\> ^p1](<rn:file/B.md#%5Ep1>)**\n>\n> in part"
+        );
+        // Self-embeds do not recurse forever.
+        let load_self = |_: &str| Some("![[A]]".to_string());
+        let cx = cx_with(&table, &load_self);
+        let r = render("![[A]]", "A.md", &cx);
+        assert_eq!(r.markdown, "[A](<rn:file/A.md>)");
+    }
+
+    #[test]
+    fn callouts_get_a_title() {
+        let table = LinkTable::new(["A.md"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let r = render(
+            "> [!warning]- Careful\n> body\n\n> [!tip]\n> x\n",
+            "A.md",
+            &cx,
+        );
+        assert_eq!(
+            r.markdown,
+            "> **Careful**\n>\n> body\n\n> **Tip**\n>\n> x\n"
+        );
+    }
+}

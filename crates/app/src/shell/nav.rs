@@ -34,6 +34,30 @@ impl Shell {
             let table = resolve::LinkTable::new(self.live.files().into_iter().map(|f| f.rel));
             links::resolve_target(&table, &link.target, &source)
         };
+        self.go_to(
+            &source,
+            target,
+            &link.target,
+            link.subpath,
+            new_tab,
+            window,
+            cx,
+        );
+    }
+
+    /// Opens a resolved link target (`None`: unresolved, so the note named
+    /// `raw` is created, as in Obsidian) and jumps to its subpath.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn go_to(
+        &mut self,
+        source: &str,
+        target: Option<String>,
+        raw: &str,
+        subpath: Option<String>,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let path = match target {
             Some(p) if super::files::is_note(&p) => p,
             Some(p) => {
@@ -42,7 +66,7 @@ impl Shell {
                 return;
             }
             None => {
-                let path = links::new_note_path(&link.target);
+                let path = links::new_note_path(raw);
                 if let Err(e) = self.create_at(&path) {
                     self.status = Some(e.into());
                     cx.notify();
@@ -55,7 +79,7 @@ impl Shell {
         if path != source {
             self.open(&path, new_tab, window, cx);
         }
-        if let Some(sub) = link.subpath {
+        if let Some(sub) = subpath {
             self.jump_to(&path, &sub, window, cx);
         }
         cx.notify();

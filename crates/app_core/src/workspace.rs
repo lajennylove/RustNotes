@@ -9,6 +9,9 @@ pub struct Tab {
     /// The note shown, or `None` for an empty "new tab".
     pub path: Option<String>,
     pub pinned: bool,
+    /// Reading view instead of the editor (Obsidian's "preview" mode). Kept
+    /// when the tab navigates to another note.
+    pub reading: bool,
     back: Vec<String>,
     forward: Vec<String>,
 }
@@ -203,7 +206,7 @@ impl Workspace {
             "panes": self.panes.iter().map(|p| serde_json::json!({
                 "active": p.active,
                 "tabs": p.tabs.iter().map(|t| serde_json::json!({
-                    "path": t.path, "pinned": t.pinned,
+                    "path": t.path, "pinned": t.pinned, "reading": t.reading,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
@@ -228,6 +231,7 @@ impl Workspace {
                 tabs.push(Tab {
                     path,
                     pinned: t["pinned"].as_bool().unwrap_or(false),
+                    reading: t["reading"].as_bool().unwrap_or(false),
                     ..Tab::default()
                 });
             }
@@ -267,6 +271,14 @@ impl Workspace {
         let pane = self.pane_mut();
         if !pane.tabs.is_empty() {
             pane.active = (pane.active + pane.tabs.len() - 1) % pane.tabs.len();
+        }
+    }
+
+    /// Switches the active tab between editing and the reading view.
+    pub fn toggle_reading(&mut self) {
+        let pane = self.pane_mut();
+        if let Some(t) = pane.tabs.get_mut(pane.active) {
+            t.reading = !t.reading;
         }
     }
 

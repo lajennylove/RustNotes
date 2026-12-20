@@ -64,6 +64,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Ctrl", "Shift"], "Tab")],
     },
     Command {
+        id: "markdown:toggle-preview",
+        name: "Toggle reading view",
+        default_keys: &[(&["Mod"], "E")],
+    },
+    Command {
         id: "workspace:toggle-pin",
         name: "Toggle pin",
         default_keys: &[],

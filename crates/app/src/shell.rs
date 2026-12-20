@@ -4,6 +4,7 @@
 mod drag;
 mod files;
 mod nav;
+mod reading;
 mod search;
 
 use app_core::commands::{self, COMMANDS};
@@ -35,6 +36,8 @@ struct OpenDoc {
     /// Size and modification time last seen on disk.
     stamp: Option<(u64, Option<SystemTime>)>,
     last_edit: Option<Instant>,
+    /// The reading view, made when the note is first shown in it.
+    reading: Option<reading::ReadingCache>,
     _subscription: Subscription,
 }
 
@@ -337,6 +340,7 @@ impl Shell {
                 doc,
                 editor,
                 last_edit: None,
+                reading: None,
                 _subscription: subscription,
             },
         );
@@ -362,9 +366,15 @@ impl Shell {
         if let Some(p) = self.workspace.active_path().map(str::to_string) {
             self.ensure_doc(&p, window, cx);
         }
+        // In the reading view the (hidden) editor must not take keystrokes.
+        let reading = self
+            .workspace
+            .pane()
+            .active_tab()
+            .is_some_and(|t| t.reading);
         match self.workspace.active_path().and_then(|p| self.docs.get(p)) {
-            Some(open) => open.editor.update(cx, |e, cx| e.focus(window, cx)),
-            None => self.focus.focus(window, cx),
+            Some(open) if !reading => open.editor.update(cx, |e, cx| e.focus(window, cx)),
+            _ => self.focus.focus(window, cx),
         }
     }
 
@@ -622,6 +632,10 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "workspace:toggle-pin" => self.workspace.toggle_pin(),
+            "markdown:toggle-preview" => {
+                self.workspace.toggle_reading();
+                self.focus_active_editor(window, cx);
+            }
             "workspace:split-vertical" => {
                 self.workspace.split_right();
                 self.focus_active_editor(window, cx);
@@ -951,8 +965,15 @@ impl Shell {
     }
 
     fn render_pane(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let pane = &self.workspace.panes[index];
+        // Built first: it needs `cx` mutably, the rest borrows the theme.
+        let reading_view = pane
+            .active_tab()
+            .filter(|t| t.reading)
+            .and_then(|t| t.path.as_deref())
+            .filter(|p| self.docs.contains_key(*p))
+            .map(|p| self.render_reading_view(p, cx));
+        let theme = cx.theme();
         let focused = index == self.workspace.active_pane;
         let tabs = pane.tabs.iter().enumerate().map(|(t, tab)| {
             let active = t == pane.active;
@@ -1033,6 +1054,11 @@ impl Shell {
                 )
         });
         let body = match pane.active_tab().and_then(|t| t.path.as_deref()) {
+            Some(_) if reading_view.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .children(reading_view)
+                .into_any_element(),
             Some(path) => match self.docs.get(path) {
                 Some(open) => div()
                     .flex_1()
@@ -1282,6 +1308,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_reading(cx);
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| self.render_pane(i, cx).into_any_element())
             .collect();
