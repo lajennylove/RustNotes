@@ -10,10 +10,9 @@ rust-version.workspace = true
 ofm.workspace = true
 rayon.workspace = true
 resolve.workspace = true
-vault.workspace = true
-
-[dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true
+vault.workspace = true
 
 [lints]
 workspace = true

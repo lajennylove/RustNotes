@@ -8,6 +8,10 @@
 
 use std::ops::Range;
 
+/// Bump whenever [`parse`] output changes for the same input, so caches of
+/// parsed documents (the index's warm-start cache) are thrown away.
+pub const VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
     /// `[[target#sub|alias]]`

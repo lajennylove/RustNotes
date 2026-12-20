@@ -1,6 +1,8 @@
 //! `rustnotes` command line.
 //!
-//! - `rustnotes index <vault>`: read-only summary of a vault (links, tags, backlinks).
+//! - `rustnotes index [--no-cache] <vault>`: read-only summary of a vault (links,
+//!   tags, backlinks). Parsed notes are cached in the OS cache folder (never in
+//!   the vault) so the next run only re-reads changed notes.
 //! - `rustnotes mcp --vault id=/abs/path [--vault ...]`: MCP server over stdio,
 //!   tool-compatible with obsidian-mcp@2. `serve` is accepted as an alias of `mcp`,
 //!   so `obsidian-mcp serve --vault ...` configs only need a new command.
@@ -12,7 +14,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 const USAGE: &str = "usage:
-  rustnotes index <path-to-vault>
+  rustnotes index [--no-cache] <path-to-vault>
   rustnotes mcp --vault <id>=<absolute-path> [--vault <id>=<absolute-path> ...]
   rustnotes recovery list --vault <id>=<absolute-path> [...]
   rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
@@ -20,7 +22,8 @@ const USAGE: &str = "usage:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("index") if args.len() == 2 => index(&args[1]),
+        Some("index") if args.len() == 2 => index(&args[1], true),
+        Some("index") if args.len() == 3 && args[1] == "--no-cache" => index(&args[2], false),
         Some("mcp" | "serve") => mcp(&args[1..]),
         Some("recovery") => recovery(&args[1..]),
         _ => {
@@ -127,10 +130,22 @@ fn recovery(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn index(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn index(path: &str, use_cache: bool) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let vault = vault::Vault::open(path)?;
-    let index = index::Index::build(&vault);
+    let cache_file = index::cache::default_cache_dir()
+        .filter(|_| use_cache)
+        .map(|dir| index::cache::cache_file(&dir, vault.root()));
+    let (index, reused) = match &cache_file {
+        Some(file) => {
+            let (index, stats, saved) = index::Index::open_cached(&vault, file);
+            if let Err(e) = saved {
+                eprintln!("warning: index cache not saved ({}): {e}", file.display());
+            }
+            (index, Some(stats.reused))
+        }
+        None => (index::Index::build(&vault), None),
+    };
     let elapsed = started.elapsed();
 
     let unresolved = index.unresolved();
@@ -175,7 +190,14 @@ fn index(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("  {note:<40} {n}");
     }
 
-    println!("\nIndexed in {elapsed:.1?}");
+    match (reused, &cache_file) {
+        (Some(n), Some(file)) => println!(
+            "\nIndexed in {elapsed:.1?} ({n} of {} notes from cache {})",
+            index.note_count(),
+            file.display()
+        ),
+        _ => println!("\nIndexed in {elapsed:.1?} (no cache)"),
+    }
     Ok(())
 }
 

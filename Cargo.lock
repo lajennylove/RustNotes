@@ -191,6 +191,7 @@ dependencies = [
  "ofm",
  "rayon",
  "resolve",
+ "sha2",
  "tempfile",
  "vault",
 ]

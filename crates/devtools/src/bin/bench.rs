@@ -9,6 +9,8 @@ fn time<T>(runs: usize, mut f: impl FnMut() -> T) -> (Duration, Duration, Durati
     let mut times = Vec::with_capacity(runs);
     let mut last = None;
     for _ in 0..runs {
+        // Free the previous result outside the timed region.
+        drop(last.take());
         let start = Instant::now();
         last = Some(f());
         times.push(start.elapsed());
@@ -42,6 +44,25 @@ fn main() {
         "  last run: list {:.2?}, read+parse {:.2?}, assemble {:.2?}, link {:.2?}",
         stats.list, stats.read_parse, stats.assemble, stats.link
     );
+
+    // Warm start: the cache sits next to the vault folder, never inside it.
+    let cache_file = vault.root().with_extension("rustnotes-index-cache.bin");
+    let _ = std::fs::remove_file(&cache_file);
+    let (_, _, saved) = index::Index::open_cached(&vault, &cache_file);
+    saved.expect("save index cache");
+    let size = std::fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0);
+    let r = time(3, || index::Index::open_cached(&vault, &cache_file));
+    let (_, stats, _) = &r.3;
+    report(
+        "index warm start (cache)",
+        &r,
+        &format!("{} reused, cache {:.1} MB", stats.reused, size as f64 / 1e6),
+    );
+    println!(
+        "  last run: cache load {:.2?}, list {:.2?}, reuse+parse {:.2?}, assemble {:.2?}, link {:.2?}",
+        stats.cache_load, stats.list, stats.read_parse, stats.assemble, stats.link
+    );
+    let _ = std::fs::remove_file(&cache_file);
 
     let start = Instant::now();
     let server = mcp::Server::new(vec![("bench".into(), abs.clone())]).unwrap();

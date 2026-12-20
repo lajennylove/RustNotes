@@ -36,6 +36,14 @@ pub fn etag(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// A file found by [`Vault::files_with_meta`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMeta {
+    pub path: String,
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
 /// The bytes of a file and their etag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileContent {
@@ -107,6 +115,33 @@ impl Vault {
             })
             .collect();
         out.sort();
+        out
+    }
+
+    /// Like [`Vault::files`], with each file's size and modification time
+    /// (taken from the directory listing, so no extra reads).
+    pub fn files_with_meta(&self) -> Vec<FileMeta> {
+        let mut out: Vec<FileMeta> = WalkDir::new(&self.root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .filter_map(|e| {
+                let rel = e.path().strip_prefix(&self.root).ok()?;
+                let parts: Vec<String> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                let meta = e.metadata().ok()?;
+                Some(FileMeta {
+                    path: parts.join("/"),
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
         out
     }
 

@@ -4,21 +4,27 @@
 //! is kept current one file at a time ([`Index::update`], [`Index::remove`]) as
 //! the watcher reports changes. Parsed links are cached, so when the set of files
 //! changes only link resolution is redone, never parsing.
-//! A persistent cache in the OS app-data folder comes later; the index never
-//! writes into the vault.
+//! [`Index::open_cached`] starts from a cache of parsed notes kept in the OS
+//! cache folder ([`cache`]); the index never writes into the vault.
+
+pub mod cache;
 
 use rayon::prelude::*;
 use resolve::LinkTable;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 /// What the index keeps for one note.
 #[derive(Debug, Clone)]
 pub struct NoteMeta {
     pub path: String,
     pub etag: String,
+    /// Size and modification time when the note was read (cache validation).
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
     pub doc: ofm::Document,
     /// Resolved target for each entry of `doc.links` (`None`: unresolved or same-note).
-    pub resolved: Vec<Option<String>>,
+    pub resolved: Vec<Option<Arc<str>>>,
 }
 
 /// Time spent in each phase of [`Index::build_with_stats`].
@@ -28,47 +34,80 @@ pub struct BuildStats {
     pub read_parse: std::time::Duration,
     pub assemble: std::time::Duration,
     pub link: std::time::Duration,
+    /// Notes taken from the warm-start cache instead of being read and parsed.
+    pub reused: usize,
+    /// Reading and decoding the cache file.
+    pub cache_load: std::time::Duration,
 }
 
 #[derive(Debug, Default)]
 pub struct Index {
-    notes: HashMap<String, NoteMeta>,
-    /// Every file in the vault, notes and attachments.
-    files: BTreeSet<String>,
+    notes: HashMap<Arc<str>, NoteMeta>,
+    /// Every file in the vault, notes and attachments, sorted. Paths are shared
+    /// (`Arc<str>`) between this set, `interned`, note keys and link maps.
+    files: BTreeSet<Arc<str>>,
+    interned: HashSet<Arc<str>>,
     table: LinkTable,
-    backlinks: HashMap<String, BTreeSet<String>>,
+    /// Target → linking notes, sorted.
+    backlinks: HashMap<Arc<str>, Vec<Arc<str>>>,
     /// Unresolved target text → notes that link to it.
     unresolved: BTreeMap<String, BTreeSet<String>>,
     /// Notes that could not be read or are not UTF-8.
     pub skipped: Vec<(String, String)>,
 }
 
+/// `(target id, source id)` for resolved links, `(target text, source id)` for unresolved ones.
+type Edges<'a> = (Vec<(u32, u32)>, Vec<(&'a str, u32)>);
+
 fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
 
-fn resolve_links(table: &LinkTable, path: &str, doc: &ofm::Document) -> Vec<Option<String>> {
+fn resolve_links(
+    table: &LinkTable,
+    interned: &HashSet<Arc<str>>,
+    path: &str,
+    doc: &ofm::Document,
+) -> Vec<Option<Arc<str>>> {
     doc.links
         .iter()
         .map(|l| {
             if l.target.is_empty() {
                 None
             } else {
-                table.resolve(&l.target, path).map(str::to_string)
+                let p = table.resolve(&l.target, path)?;
+                interned.get(p).cloned()
             }
         })
         .collect()
 }
 
-fn parse_note(vault: &vault::Vault, path: &str) -> Result<NoteMeta, String> {
+/// Reads and parses one note. `len`/`modified` should come from a listing
+/// taken *before* the read, so a later change always looks different.
+fn parse_note(
+    vault: &vault::Vault,
+    path: &str,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+) -> Result<NoteMeta, String> {
     let content = vault.read(path).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(&content.bytes).map_err(|_| "not valid UTF-8".to_string())?;
     Ok(NoteMeta {
         path: path.to_string(),
         etag: content.etag,
+        len,
+        modified,
         doc: ofm::parse(text),
         resolved: Vec::new(),
     })
+}
+
+fn stat_and_parse(vault: &vault::Vault, path: &str) -> Result<NoteMeta, String> {
+    let meta = vault
+        .resolve(path)
+        .and_then(|p| Ok(std::fs::metadata(p)?))
+        .map_err(|e| e.to_string())?;
+    parse_note(vault, path, meta.len(), meta.modified().ok())
 }
 
 impl Index {
@@ -80,31 +119,134 @@ impl Index {
     /// Like [`Index::build`], also reporting how long each phase took.
     pub fn build_with_stats(vault: &vault::Vault) -> (Self, BuildStats) {
         let t = std::time::Instant::now();
-        let files = vault.files();
+        let listing = vault.files_with_meta();
         let list = t.elapsed();
+        let (index, mut stats) = Self::build_from(vault, listing, None);
+        stats.list = list;
+        (index, stats)
+    }
 
+    /// Builds the index, reusing notes from the cache file when their size and
+    /// modification time are unchanged, then saves the cache if anything
+    /// changed. A missing or unusable cache just means a full build; a failure
+    /// to save is returned alongside the (complete) index.
+    pub fn open_cached(
+        vault: &vault::Vault,
+        cache_file: &std::path::Path,
+    ) -> (Self, BuildStats, std::io::Result<()>) {
+        // Load the cache while the vault is being listed.
         let t = std::time::Instant::now();
-        let parsed: Vec<_> = files
-            .par_iter()
-            .filter(|p| is_note(p))
-            .map(|p| (p.clone(), parse_note(vault, p)))
+        let ((cached, cache_load), (listing, list)) = rayon::join(
+            || {
+                let c = cache::load(cache_file, vault.root()).unwrap_or_default();
+                (c, t.elapsed())
+            },
+            || (vault.files_with_meta(), t.elapsed()),
+        );
+        let had = cached.len();
+        let (index, mut stats) = Self::build_from(vault, listing, Some(cached));
+        stats.cache_load = cache_load;
+        stats.list = list;
+        let saved = if stats.reused == had && stats.reused == index.notes.len() {
+            Ok(())
+        } else {
+            index.save_cache(vault, cache_file)
+        };
+        (index, stats, saved)
+    }
+
+    /// Writes the warm-start cache for this index.
+    pub fn save_cache(
+        &self,
+        vault: &vault::Vault,
+        cache_file: &std::path::Path,
+    ) -> std::io::Result<()> {
+        let entries: Vec<(String, cache::Entry)> = self
+            .notes
+            .values()
+            .map(|m| {
+                (
+                    m.path.clone(),
+                    cache::Entry {
+                        len: m.len,
+                        modified: m.modified,
+                        etag: m.etag.clone(),
+                        doc: m.doc.clone(),
+                    },
+                )
+            })
             .collect();
+        let bytes = cache::encode(vault.root(), entries.iter().map(|(p, e)| (p.as_str(), e)));
+        cache::save(cache_file, vault.root(), &bytes)
+    }
+
+    fn build_from(
+        vault: &vault::Vault,
+        listing: Vec<vault::FileMeta>,
+        mut cached: Option<HashMap<String, cache::Entry>>,
+    ) -> (Self, BuildStats) {
+        let t = std::time::Instant::now();
+        // Cached entries that still match are moved out (no copy); the rest
+        // are read and parsed in parallel.
+        let mut reused = Vec::new();
+        let mut to_parse = Vec::new();
+        for f in listing.iter().filter(|f| is_note(&f.path)) {
+            let hit = cached.as_mut().and_then(|c| {
+                let e = c.get(&f.path)?;
+                if e.len == f.len && e.modified.is_some() && e.modified == f.modified {
+                    c.remove(&f.path)
+                } else {
+                    None
+                }
+            });
+            match hit {
+                Some(e) => reused.push((
+                    f.path.clone(),
+                    Ok(NoteMeta {
+                        path: f.path.clone(),
+                        etag: e.etag,
+                        len: e.len,
+                        modified: e.modified,
+                        doc: e.doc,
+                        resolved: Vec::new(),
+                    }),
+                )),
+                None => to_parse.push(f),
+            }
+        }
+        drop(cached);
+        let reused_count = reused.len();
+        let mut parsed: Vec<_> = to_parse
+            .par_iter()
+            .map(|f| {
+                (
+                    f.path.clone(),
+                    parse_note(vault, &f.path, f.len, f.modified),
+                )
+            })
+            .collect();
+        parsed.extend(reused);
         let read_parse = t.elapsed();
 
         let t = std::time::Instant::now();
+        let files: Vec<String> = listing.into_iter().map(|f| f.path).collect();
+        let shared: Vec<Arc<str>> = files.iter().map(|f| Arc::from(f.as_str())).collect();
         let mut index = Index {
-            table: LinkTable::new(files.iter().cloned()),
-            files: files.into_iter().collect(),
+            table: LinkTable::new(files),
+            interned: shared.iter().cloned().collect(),
+            files: shared.into_iter().collect(),
             ..Default::default()
         };
         for (path, result) in parsed {
             match result {
                 Ok(meta) => {
-                    index.notes.insert(path, meta);
+                    let key = index.intern(&path);
+                    index.notes.insert(key, meta);
                 }
                 Err(e) => index.skipped.push((path, e)),
             }
         }
+        index.skipped.sort();
         let assemble = t.elapsed();
 
         let t = std::time::Instant::now();
@@ -113,25 +255,31 @@ impl Index {
         (
             index,
             BuildStats {
-                list,
+                list: std::time::Duration::ZERO,
                 read_parse,
                 assemble,
                 link,
+                reused: reused_count,
+                cache_load: std::time::Duration::ZERO,
             },
         )
     }
 
     /// Re-reads one file after it was created or changed on disk.
     pub fn update(&mut self, vault: &vault::Vault, path: &str) {
-        let is_new = self.files.insert(path.to_string());
+        let is_new = !self.interned.contains(path);
         if is_new {
+            let shared: Arc<str> = Arc::from(path);
+            self.files.insert(shared.clone());
+            self.interned.insert(shared);
             self.table.insert(path.to_string());
         }
         self.skipped.retain(|(p, _)| p != path);
         if is_note(path) {
-            match parse_note(vault, path) {
+            match stat_and_parse(vault, path) {
                 Ok(meta) => {
-                    self.notes.insert(path.to_string(), meta);
+                    let key = self.intern(path);
+                    self.notes.insert(key, meta);
                 }
                 Err(e) => {
                     self.notes.remove(path);
@@ -153,48 +301,105 @@ impl Index {
         if !self.files.remove(path) {
             return;
         }
+        self.interned.remove(path);
         self.table.remove(path);
         self.notes.remove(path);
         self.skipped.retain(|(p, _)| p != path);
         self.relink_all();
     }
 
+    /// The shared copy of a known path.
+    fn intern(&self, path: &str) -> Arc<str> {
+        self.interned
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(path))
+    }
+
     /// Resolves every note's links (in parallel; the link table is read-only)
     /// and rebuilds the backlink and unresolved maps.
     fn relink_all(&mut self) {
-        let table = &self.table;
-        self.notes
-            .par_iter_mut()
-            .for_each(|(path, meta)| meta.resolved = resolve_links(table, path, &meta.doc));
-        self.backlinks.clear();
-        self.unresolved.clear();
-        let notes = std::mem::take(&mut self.notes);
-        for (path, meta) in &notes {
-            self.add_edges(path, meta);
-        }
-        self.notes = notes;
+        let (table, interned) = (&self.table, &self.interned);
+        self.notes.par_iter_mut().for_each(|(path, meta)| {
+            meta.resolved = resolve_links(table, interned, path, &meta.doc)
+        });
+
+        // Number paths in sorted order, keyed by their shared allocation, so
+        // edges sort as integer pairs instead of strings.
+        let order: Vec<&Arc<str>> = self.files.iter().collect();
+        let id_of: HashMap<usize, u32> = order
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.as_ptr() as usize, i as u32))
+            .collect();
+        let id = |p: &Arc<str>| id_of.get(&(p.as_ptr() as usize)).copied();
+
+        let (mut resolved, mut unresolved): Edges<'_> = self
+            .notes
+            .par_iter()
+            .fold(
+                || (Vec::new(), Vec::new()),
+                |(mut r, mut u), (path, meta)| {
+                    let Some(src) = id(path) else {
+                        return (r, u);
+                    };
+                    for (link, dest) in meta.doc.links.iter().zip(&meta.resolved) {
+                        match dest.as_ref().and_then(id) {
+                            Some(d) => r.push((d, src)),
+                            None if dest.is_none() && !link.target.is_empty() => {
+                                u.push((link.target.as_str(), src))
+                            }
+                            None => {}
+                        }
+                    }
+                    (r, u)
+                },
+            )
+            .reduce(
+                || (Vec::new(), Vec::new()),
+                |(mut r1, mut u1), (r2, u2)| {
+                    r1.extend(r2);
+                    u1.extend(u2);
+                    (r1, u1)
+                },
+            );
+        resolved.par_sort_unstable();
+        resolved.dedup();
+        unresolved.par_sort_unstable();
+        unresolved.dedup();
+
+        let backlinks = resolved
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|run| {
+                let sources = run.iter().map(|e| order[e.1 as usize].clone()).collect();
+                (order[run[0].0 as usize].clone(), sources)
+            })
+            .collect();
+        let unresolved_map = unresolved
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|run| {
+                let sources = run
+                    .iter()
+                    .map(|e| order[e.1 as usize].to_string())
+                    .collect();
+                (run[0].0.to_string(), sources)
+            })
+            .collect();
+        self.backlinks = backlinks;
+        self.unresolved = unresolved_map;
     }
 
     fn link_note(&mut self, path: &str) {
-        let Some(mut meta) = self.notes.remove(path) else {
+        let Some((key, mut meta)) = self.notes.remove_entry(path) else {
             return;
         };
-        meta.resolved = resolve_links(&self.table, path, &meta.doc);
-        self.add_edges(path, &meta);
-        self.notes.insert(path.to_string(), meta);
-    }
-
-    fn add_edges(&mut self, path: &str, meta: &NoteMeta) {
+        meta.resolved = resolve_links(&self.table, &self.interned, path, &meta.doc);
         for (link, dest) in meta.doc.links.iter().zip(&meta.resolved) {
             match dest {
                 Some(d) => {
-                    if let Some(set) = self.backlinks.get_mut(d) {
-                        if !set.contains(path) {
-                            set.insert(path.to_string());
-                        }
-                    } else {
-                        self.backlinks
-                            .insert(d.clone(), BTreeSet::from([path.to_string()]));
+                    let sources = self.backlinks.entry(d.clone()).or_default();
+                    if let Err(at) = sources.binary_search(&key) {
+                        sources.insert(at, key.clone());
                     }
                 }
                 None if !link.target.is_empty() => {
@@ -206,11 +411,14 @@ impl Index {
                 None => {}
             }
         }
+        self.notes.insert(key, meta);
     }
 
     fn unlink_note(&mut self, path: &str) {
         for sources in self.backlinks.values_mut() {
-            sources.remove(path);
+            if let Ok(at) = sources.binary_search_by(|p| (**p).cmp(path)) {
+                sources.remove(at);
+            }
         }
         self.backlinks.retain(|_, s| !s.is_empty());
         for sources in self.unresolved.values_mut() {
@@ -232,7 +440,7 @@ impl Index {
     }
 
     pub fn files(&self) -> impl Iterator<Item = &str> {
-        self.files.iter().map(String::as_str)
+        self.files.iter().map(|f| &**f)
     }
 
     pub fn link_table(&self) -> &LinkTable {
@@ -243,7 +451,7 @@ impl Index {
     pub fn backlinks(&self, path: &str) -> Vec<&str> {
         self.backlinks
             .get(path)
-            .map(|s| s.iter().map(String::as_str).collect())
+            .map(|s| s.iter().map(|p| &**p).collect())
             .unwrap_or_default()
     }
 
@@ -352,5 +560,47 @@ mod tests {
         index.remove("A.md");
         assert!(index.unresolved().contains_key("A"));
         assert_eq!(index.note_count(), 1);
+    }
+
+    #[test]
+    fn warm_start_reuses_unchanged_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        let cache_file = dir.path().join("cache/index.bin");
+        let vault = vault::Vault::open(&root).unwrap();
+        vault.create("A.md", b"[[B]] #x").unwrap();
+        vault.create("B.md", b"[[A]]").unwrap();
+        vault.create("C.md", b"plain").unwrap();
+
+        let (cold, stats, saved) = Index::open_cached(&vault, &cache_file);
+        saved.unwrap();
+        assert_eq!(stats.reused, 0);
+        let (warm, stats, saved) = Index::open_cached(&vault, &cache_file);
+        saved.unwrap();
+        assert_eq!(stats.reused, 3);
+        assert_eq!(warm.backlinks("A.md"), cold.backlinks("A.md"));
+        assert_eq!(
+            warm.note("A.md").unwrap().doc,
+            cold.note("A.md").unwrap().doc
+        );
+
+        // Changed, deleted and added notes are picked up.
+        std::fs::write(root.join("A.md"), b"no links now, longer text").unwrap();
+        std::fs::remove_file(root.join("C.md")).unwrap();
+        vault.create("D.md", b"[[B]]").unwrap();
+        let (index, stats, _) = Index::open_cached(&vault, &cache_file);
+        assert_eq!(stats.reused, 1);
+        assert_eq!(index.note_count(), 3);
+        assert_eq!(index.backlinks("B.md"), vec!["D.md"]);
+        assert!(index.note("C.md").is_none());
+
+        // A corrupt cache is ignored.
+        std::fs::write(&cache_file, b"garbage").unwrap();
+        let (index, stats, saved) = Index::open_cached(&vault, &cache_file);
+        saved.unwrap();
+        assert_eq!((stats.reused, index.note_count()), (0, 3));
+        // The cache never lands in the vault.
+        assert!(!vault.files().iter().any(|f| f.contains("index")));
     }
 }
