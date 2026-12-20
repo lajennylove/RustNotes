@@ -18,13 +18,14 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - `crates/index` — in-memory index built in parallel (rayon): backlinks, unresolved links, tags; incremental `update`/`remove`. Warm-start cache of parsed notes in the OS cache folder (`index::cache`, hand-rolled binary format); bump `ofm::VERSION` whenever parser output changes.
 - `crates/live` — live view of a vault: watched file list (notify; full rescans every 30 s on network paths or when the watcher fails) and lazily cached note texts. Reads only; writers must still check the on-disk etag.
 - `crates/mcp` — built-in MCP server (stdio JSON-RPC) with obsidian-mcp@2's 12 `obsidian_*` tools. `src/tools.json` is obsidian-mcp's exact schema (MIT, see `NOTICE.md`). The only code that writes to `.obsidian-mcp/`: `trash/`, the `locks/write` lock shared with obsidian-mcp, and the `transactions/` journal (`src/txn.rs`; same manifest format, so either tool can list, recover or undo the other's changes).
-- `crates/cli` — `rustnotes index <vault>`, `rustnotes mcp --vault id=/abs/path` (rolls back interrupted transactions at startup) and `rustnotes recovery list|restore`.
+- `crates/cli` — `rustnotes index <vault>`, `rustnotes mcp --vault id=/abs/path [--http host:port]` (rolls back interrupted transactions at startup) and `rustnotes recovery list|restore`.
 - `crates/devtools` — `gen-vault <dir> [notes]` (deterministic synthetic vault), `bench <vault> [--runs N] [--json FILE]` and `bench-compare`.
 - `tests/fixtures/vaults/` — sample vaults used by tests.
 
 ## MCP contract
 - `crates/mcp/tests/golden/obsidian-mcp-2.0.1.json` records obsidian-mcp's real responses on a copy of `tests/fixtures/vaults/basic`; `tests/contract.rs` replays it and must stay green. If the fixture vault changes, re-record the golden file.
 - Deliberate differences: frontmatter keys other than `tags` are kept byte-for-byte; inline tag search reports file line numbers; `./Note` links in capitalised folders resolve; `ambiguous_links` counts only links that could mean the moved/deleted note; filename search does not read note contents (so no unreadable-note warnings in that mode).
+- HTTP transport (`mcp::http`, feature `http`, on in the CLI): stateless Streamable HTTP at `/mcp`, JSON responses only. Keep its guards: loopback-only unless `RUSTNOTES_MCP_TOKEN` is set, Host/Origin checks against DNS rebinding, bearer token compared in constant time.
 - Every write goes through `txn::run`: snapshot → manifest `committing` → apply → `committed`. Never write vault files around it.
 - Search, rename-tag and link planning read from the `live` cache; single-note tools read from disk. Every write goes through `commit` (txn + cache refresh).
 

@@ -16,7 +16,13 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 tempfile.workspace = true
+tiny_http = { workspace = true, optional = true }
 uuid.workspace = true
+
+[features]
+# Streamable HTTP transport (`http::serve`). Off by default so the core crate
+# stays dependency-light for mobile; the CLI turns it on.
+http = ["dep:tiny_http"]
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -23,7 +23,16 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const SERVER_NAME: &str = "rustnotes";
-const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The JSON-RPC reply to unparseable input.
+pub(crate) fn parse_error() -> Value {
+    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
+}
+
+#[cfg(feature = "http")]
+pub mod http;
+
+pub(crate) const PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "Use obsidian_list_vaults when a vault id is unknown. All paths are relative to an explicitly configured vault. Read a note and use its etag before editing when concurrent changes are possible. Deleted notes are kept under .obsidian-mcp/trash.";
 
 /// The tool definitions (`tools/list`), exactly as obsidian-mcp 2.0.1 publishes them.
@@ -193,16 +202,17 @@ impl Server {
 
     /// Handles one JSON-RPC message; returns the response line, if any.
     pub fn handle_message(&self, line: &str) -> Option<String> {
-        let msg: Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => {
-                return Some(
-                    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
-                        .to_string(),
-                );
-            }
-        };
+        match serde_json::from_str::<Value>(line) {
+            Ok(msg) => self.handle_value(&msg).map(|v| v.to_string()),
+            Err(_) => Some(parse_error().to_string()),
+        }
+    }
+
+    /// Handles one parsed JSON-RPC message; `None` for notifications and
+    /// responses, which get no reply.
+    pub fn handle_value(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id").cloned()?; // notifications get no reply
+        msg.get("method")?; // a response from the client: no reply
         let method = msg["method"].as_str().unwrap_or("");
         let params = &msg["params"];
         let result = match method {
@@ -234,7 +244,7 @@ impl Server {
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
             }
         };
-        Some(response.to_string())
+        Some(response)
     }
 
     /// Serves MCP over stdin/stdout until stdin closes.

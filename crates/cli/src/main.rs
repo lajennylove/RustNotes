@@ -6,6 +6,9 @@
 //! - `rustnotes mcp --vault id=/abs/path [--vault ...]`: MCP server over stdio,
 //!   tool-compatible with obsidian-mcp@2. `serve` is accepted as an alias of `mcp`,
 //!   so `obsidian-mcp serve --vault ...` configs only need a new command.
+//!   `--http <addr>` serves MCP Streamable HTTP at `http://<addr>/mcp` instead
+//!   (loopback only unless `RUSTNOTES_MCP_TOKEN` is set; with it set, clients
+//!   must send `Authorization: Bearer <token>`).
 //! - `rustnotes recovery list --vault ...` / `recovery restore --vault ... --id <id>`:
 //!   the transaction journal in `.obsidian-mcp/transactions` (shared with obsidian-mcp).
 
@@ -15,7 +18,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage:
   rustnotes index [--no-cache] <path-to-vault>
-  rustnotes mcp --vault <id>=<absolute-path> [--vault <id>=<absolute-path> ...]
+  rustnotes mcp --vault <id>=<absolute-path> [--vault ...] [--http <host:port>]
   rustnotes recovery list --vault <id>=<absolute-path> [...]
   rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
 
@@ -64,8 +67,32 @@ fn parse_vaults(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(out)
 }
 
+/// Splits `--http <addr>` / `--http=<addr>` out of `args`.
+fn take_http(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    let mut http = None;
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix("--http=") {
+            http = Some(v.to_string());
+        } else if args[i] == "--http" {
+            i += 1;
+            http = Some(
+                args.get(i)
+                    .cloned()
+                    .ok_or("--http needs an address such as 127.0.0.1:8765")?,
+            );
+        } else {
+            rest.push(args[i].clone());
+        }
+        i += 1;
+    }
+    Ok((http, rest))
+}
+
 fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let server = mcp::Server::new(parse_vaults(args)?)?;
+    let (http, args) = take_http(args)?;
+    let server = mcp::Server::new(parse_vaults(&args)?)?;
     for (id, watching, rescan) in server.watch_status() {
         // stderr only: stdout carries the MCP protocol.
         let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
@@ -83,7 +110,25 @@ fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     server.warm_in_background();
-    server.serve_stdio()?;
+    match http {
+        None => server.serve_stdio()?,
+        Some(addr) => {
+            let token = std::env::var("RUSTNOTES_MCP_TOKEN").ok();
+            let authenticated = token.as_deref().is_some_and(|t| !t.is_empty());
+            let options = mcp::http::HttpOptions { token, workers: 4 };
+            let running = mcp::http::serve(std::sync::Arc::new(server), &addr, options)?;
+            eprintln!(
+                "rustnotes mcp: serving {} ({})",
+                running.url(),
+                if authenticated {
+                    "bearer token required"
+                } else {
+                    "no token; loopback only"
+                }
+            );
+            running.join();
+        }
+    }
     Ok(())
 }
 
@@ -207,6 +252,17 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn http_argument() {
+        let (http, rest) =
+            super::take_http(&args(&["--vault", "a=/x", "--http", "127.0.0.1:0"])).unwrap();
+        assert_eq!(http.as_deref(), Some("127.0.0.1:0"));
+        assert_eq!(rest, args(&["--vault", "a=/x"]));
+        let (http, _) = super::take_http(&args(&["--http=localhost:9"])).unwrap();
+        assert_eq!(http.as_deref(), Some("localhost:9"));
+        assert!(super::take_http(&args(&["--http"])).is_err());
     }
 
     #[test]
