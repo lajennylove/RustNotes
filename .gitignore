@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+# Fixture vaults keep their .obsidian folders; never commit real user vaults.
+/scratch-vaults

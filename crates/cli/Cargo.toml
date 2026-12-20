@@ -1,0 +1,18 @@
+[package]
+name = "rustnotes-cli"
+description = "RustNotes command line: vault indexing (later: MCP server, app launcher)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rustnotes"
+path = "src/main.rs"
+
+[dependencies]
+vault.workspace = true
+ofm.workspace = true
+
+[lints]
+workspace = true

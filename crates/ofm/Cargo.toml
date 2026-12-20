@@ -1,0 +1,12 @@
+[package]
+name = "ofm"
+description = "Obsidian-Flavored Markdown scanner: links, embeds, tags, headings, block ids, frontmatter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
