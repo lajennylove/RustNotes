@@ -76,6 +76,12 @@ fn tags_rules() {
 }
 
 #[test]
+fn tags_with_emoji_and_marks() {
+    let src = "#🚀launch #हिंदी #日本語、 #a’b";
+    assert_eq!(tags(src), vec!["🚀launch", "हिंदी", "日本語", "a"]);
+}
+
+#[test]
 fn headings_are_not_tags() {
     let doc = parse("# Title #withtag\n###### Six\n####### seven\n#notheading\n");
     let heads: Vec<_> = doc

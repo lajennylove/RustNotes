@@ -1,127 +1,141 @@
-//! `rustnotes index <vault>`: read-only summary of a vault.
+//! `rustnotes` command line.
 //!
-//! Used in phase 1 to compare our link and tag counts with what Obsidian shows.
-//! Link resolution here is a simple basename match; the `resolve` crate will
-//! replace it with Obsidian's full rules.
+//! - `rustnotes index <vault>`: read-only summary of a vault (links, tags, backlinks).
+//! - `rustnotes mcp --vault id=/abs/path [--vault ...]`: MCP server over stdio,
+//!   tool-compatible with obsidian-mcp@2. `serve` is accepted as an alias of `mcp`,
+//!   so `obsidian-mcp serve --vault ...` configs only need a new command.
 
-use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+const USAGE: &str = "usage:
+  rustnotes index <path-to-vault>
+  rustnotes mcp --vault <id>=<absolute-path> [--vault <id>=<absolute-path> ...]";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [cmd, path] if cmd == "index" => match index(path) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::FAILURE
-            }
-        },
+    let result = match args.first().map(String::as_str) {
+        Some("index") if args.len() == 2 => index(&args[1]),
+        Some("mcp" | "serve") => mcp(&args[1..]),
         _ => {
-            eprintln!("usage: rustnotes index <path-to-vault>");
-            ExitCode::from(2)
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
         }
     }
 }
 
-/// Lowercased file name without the `.md` extension: how `[[Name]]` usually resolves.
-fn link_key(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let lower = name.to_lowercase();
-    lower
-        .strip_suffix(".md")
-        .map(str::to_string)
-        .unwrap_or(lower)
+/// Parses `--vault id=path` (or `--vault=id=path`) arguments.
+fn parse_vaults(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let spec = if let Some(v) = args[i].strip_prefix("--vault=") {
+            v.to_string()
+        } else if args[i] == "--vault" {
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or("--vault needs a value: <id>=<absolute-path>")?
+        } else {
+            return Err(format!("unknown argument '{}'\n{USAGE}", args[i]));
+        };
+        let (id, path) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("--vault '{spec}' must look like <id>=<absolute-path>"))?;
+        out.push((id.to_string(), PathBuf::from(path)));
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let server = mcp::Server::new(parse_vaults(args)?)?;
+    server.serve_stdio()?;
+    Ok(())
 }
 
 fn index(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let vault = vault::Vault::open(path)?;
-    let files = vault.files();
-    let notes = vault.notes();
+    let index = index::Index::build(&vault);
+    let elapsed = started.elapsed();
 
-    let mut by_key: HashMap<String, Vec<&str>> = HashMap::new();
-    for f in &files {
-        by_key.entry(link_key(f)).or_default().push(f);
-        by_key.entry(f.to_lowercase()).or_default().push(f);
-    }
-
-    let mut links = 0usize;
-    let mut unresolved: BTreeMap<String, usize> = BTreeMap::new();
-    let mut backlinks: HashMap<&str, usize> = HashMap::new();
-    let mut tags: BTreeMap<String, usize> = BTreeMap::new();
-    let mut unreadable = 0usize;
-
-    for note in &notes {
-        let content = match vault.read(note) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("skip {note}: {e}");
-                unreadable += 1;
-                continue;
-            }
-        };
-        let text = String::from_utf8_lossy(&content.bytes);
-        let doc = ofm::parse(&text);
-        for tag in doc.all_tags() {
-            *tags.entry(tag.to_lowercase()).or_default() += 1;
-        }
-        for link in &doc.links {
-            if link.target.is_empty() {
-                continue; // same-note link
-            }
-            links += 1;
-            let target = link.target.replace('\\', "/");
-            let resolved = by_key
-                .get(&target.to_lowercase())
-                .or_else(|| by_key.get(&link_key(&target)));
-            match resolved.and_then(|v| v.first()) {
-                Some(&dest) => *backlinks.entry(dest).or_default() += 1,
-                None => *unresolved.entry(link.target.clone()).or_default() += 1,
-            }
-        }
-    }
+    let unresolved = index.unresolved();
+    let unresolved_total: usize = index
+        .notes()
+        .flat_map(|n| n.doc.links.iter().zip(&n.resolved))
+        .filter(|(l, r)| !l.target.is_empty() && r.is_none())
+        .count();
+    let tags = index.tag_counts();
 
     println!("Vault:            {}", vault.root().display());
-    println!("Files:            {}", files.len());
-    println!("Notes:            {}", notes.len());
-    println!("Links:            {links}");
+    println!("Files:            {}", index.files().count());
+    println!("Notes:            {}", index.note_count());
+    println!("Links:            {}", index.link_count());
     println!(
-        "Unresolved links: {} ({} distinct)",
-        unresolved.values().sum::<usize>(),
+        "Unresolved links: {unresolved_total} ({} distinct)",
         unresolved.len()
     );
     println!("Distinct tags:    {}", tags.len());
-    if unreadable > 0 {
-        println!("Unreadable notes: {unreadable}");
+    if !index.skipped.is_empty() {
+        println!("Skipped notes:    {}", index.skipped.len());
+        for (p, why) in index.skipped.iter().take(10) {
+            println!("  {p}: {why}");
+        }
     }
 
     let mut top_tags: Vec<_> = tags.iter().collect();
     top_tags.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-    println!("\nTop tags:");
+    println!("\nTop tags (notes using each):");
     for (tag, n) in top_tags.iter().take(10) {
         println!("  #{tag:<30} {n}");
     }
 
-    let mut top_linked: Vec<_> = backlinks.into_iter().collect();
+    let mut top_linked: Vec<(&str, usize)> = index
+        .files()
+        .map(|f| (f, index.backlinks(f).len()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
     top_linked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    println!("\nMost linked notes:");
+    println!("\nMost linked notes (linking notes):");
     for (note, n) in top_linked.iter().take(10) {
         println!("  {note:<40} {n}");
     }
 
-    println!("\nDone in {:.1?}", started.elapsed());
+    println!("\nIndexed in {elapsed:.1?}");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::link_key;
+    use super::parse_vaults;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
 
     #[test]
-    fn link_keys() {
-        assert_eq!(link_key("Projects/Project Alpha.md"), "project alpha");
-        assert_eq!(link_key("img.PNG"), "img.png");
+    fn vault_arguments() {
+        let v = parse_vaults(&args(&[
+            "--vault",
+            "kb=//server/share/kb",
+            "--vault=a=C:/x=y",
+        ]))
+        .unwrap();
+        assert_eq!(v[0].0, "kb");
+        assert_eq!(v[0].1.to_string_lossy(), "//server/share/kb");
+        assert_eq!(v[1].0, "a");
+        assert_eq!(v[1].1.to_string_lossy(), "C:/x=y");
+        assert!(parse_vaults(&args(&["--vault"])).is_err());
+        assert!(parse_vaults(&args(&["--bogus"])).is_err());
+        assert!(parse_vaults(&args(&["--vault", "nopath"])).is_err());
     }
 }

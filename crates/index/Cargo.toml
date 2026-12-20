@@ -1,0 +1,19 @@
+[package]
+name = "index"
+description = "In-memory vault index: links, backlinks, unresolved links, tags, headings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ofm.workspace = true
+rayon.workspace = true
+resolve.workspace = true
+vault.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

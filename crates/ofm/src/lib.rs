@@ -442,8 +442,23 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
-fn is_tag_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
+/// Characters allowed in a tag name: letters, digits, `_`, `-`, `/`, and non-ASCII
+/// characters other than whitespace and punctuation (combining marks, emoji, CJK).
+pub fn is_tag_char(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/');
+    }
+    c.is_alphanumeric()
+        || !(c.is_whitespace()
+            || matches!(c as u32,
+                0x00A0..=0x00BF        // Latin-1 punctuation and symbols
+                | 0x00D7 | 0x00F7      // × ÷
+                | 0x2000..=0x206F      // General Punctuation
+                | 0x3000..=0x303F      // CJK punctuation
+                | 0xFF01..=0xFF0F
+                | 0xFF1A..=0xFF20
+                | 0xFF3B..=0xFF40
+                | 0xFF5B..=0xFF65))
 }
 
 /// `#tag` must follow whitespace or the line start, and needs one non-digit character.

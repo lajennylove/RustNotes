@@ -1,0 +1,13 @@
+[package]
+name = "resolve"
+description = "Obsidian link resolution and link rewriting on rename"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ofm.workspace = true
+
+[lints]
+workspace = true

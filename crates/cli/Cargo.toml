@@ -12,7 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 vault.workspace = true
-ofm.workspace = true
+index.workspace = true
+mcp.workspace = true
 
 [lints]
 workspace = true

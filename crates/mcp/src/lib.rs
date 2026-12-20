@@ -1,0 +1,193 @@
+//! Built-in MCP server, tool-compatible with obsidian-mcp@2.
+//!
+//! It serves the same 12 `obsidian_*` tools with the same input schemas, result
+//! shapes, error codes and cursor formats (see `tests/golden`), so an MCP client
+//! configured for obsidian-mcp only needs a different `command`. Tool schemas
+//! come from obsidian-mcp 2.0.1 (MIT); see NOTICE.md.
+//!
+//! Transport: newline-delimited JSON-RPC over stdio. Streamable HTTP comes later.
+
+mod args;
+pub mod error;
+pub mod fs;
+pub mod tags;
+mod tools;
+pub mod txn;
+
+use error::CallError;
+use fs::VaultFs;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+pub const SERVER_NAME: &str = "rustnotes";
+const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const INSTRUCTIONS: &str = "Use obsidian_list_vaults when a vault id is unknown. All paths are relative to an explicitly configured vault. Read a note and use its etag before editing when concurrent changes are possible. Deleted notes are kept under .obsidian-mcp/trash.";
+
+/// The tool definitions (`tools/list`), exactly as obsidian-mcp 2.0.1 publishes them.
+pub fn tool_definitions() -> &'static Vec<Value> {
+    static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
+    TOOLS
+        .get_or_init(|| serde_json::from_str(include_str!("tools.json")).expect("valid tools.json"))
+}
+
+fn tool_title(name: &str) -> &str {
+    tool_definitions()
+        .iter()
+        .find(|t| t["name"] == name)
+        .and_then(|t| t["title"].as_str())
+        .unwrap_or(name)
+}
+
+#[derive(Debug)]
+pub struct Server {
+    vaults: BTreeMap<String, VaultFs>,
+}
+
+fn valid_vault_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= 64
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+impl Server {
+    /// Configures vaults from `(id, absolute path)` pairs, with obsidian-mcp's checks.
+    pub fn new(vaults: Vec<(String, PathBuf)>) -> Result<Self, String> {
+        if vaults.is_empty() {
+            return Err("At least one --vault is required.".into());
+        }
+        let mut map = BTreeMap::new();
+        for (id, root) in vaults {
+            if !valid_vault_id(&id) {
+                return Err(format!(
+                    "Vault id '{id}' is invalid: use 1-64 lowercase letters, numbers, underscores or hyphens, beginning with a letter."
+                ));
+            }
+            if map.contains_key(&id) {
+                return Err(format!("Vault id '{id}' is configured twice."));
+            }
+            if !root.is_absolute() {
+                return Err(format!("Vault '{id}' must use an absolute path."));
+            }
+            let root = std::fs::canonicalize(&root)
+                .map_err(|e| format!("Vault '{id}' path cannot be resolved: {e}"))?;
+            if !root.join(".obsidian").is_dir() {
+                return Err(format!(
+                    "Vault '{id}' does not contain an .obsidian directory. Open it in Obsidian once (or create .obsidian) and retry."
+                ));
+            }
+            for (other_id, other) in &map {
+                let other: &VaultFs = other;
+                if root.starts_with(&other.root) || other.root.starts_with(&root) {
+                    return Err(format!("Vaults '{other_id}' and '{id}' overlap."));
+                }
+            }
+            map.insert(id.clone(), VaultFs { id, root });
+        }
+        Ok(Self { vaults: map })
+    }
+
+    /// Runs one tool and returns the MCP `tools/call` result.
+    pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        if !tool_definitions().iter().any(|t| t["name"] == name) {
+            return json!({
+                "content": [{ "type": "text", "text": format!("Tool {name} not found") }],
+                "isError": true
+            });
+        }
+        let title = tool_title(name);
+        match tools::call(&ctx, name, arguments) {
+            Ok(data) => {
+                let pretty = serde_json::to_string_pretty(&data).unwrap_or_default();
+                let mut text = format!("{title} succeeded.\n{pretty}");
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let max = tools::MAX_RESPONSE_CHARACTERS as usize;
+                if units.len() > max {
+                    text = format!("{}…", String::from_utf16_lossy(&units[..max - 1]));
+                }
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "structuredContent": { "ok": true, "data": data }
+                })
+            }
+            Err(CallError::Tool(f)) => json!({
+                "isError": true,
+                "content": [{ "type": "text", "text": format!("{}: {}", f.code, f.message) }],
+                "structuredContent": { "ok": false, "error": f.to_json() }
+            }),
+            Err(CallError::Invalid(text)) => json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": true
+            }),
+        }
+    }
+
+    /// Handles one JSON-RPC message; returns the response line, if any.
+    pub fn handle_message(&self, line: &str) -> Option<String> {
+        let msg: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => {
+                return Some(
+                    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
+                        .to_string(),
+                );
+            }
+        };
+        let id = msg.get("id").cloned()?; // notifications get no reply
+        let method = msg["method"].as_str().unwrap_or("");
+        let params = &msg["params"];
+        let result = match method {
+            "initialize" => {
+                let requested = params["protocolVersion"].as_str().unwrap_or("");
+                let version = if PROTOCOL_VERSIONS.contains(&requested) {
+                    requested
+                } else {
+                    PROTOCOL_VERSIONS[0]
+                };
+                Ok(json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": INSTRUCTIONS,
+                }))
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+            "tools/call" => match params["name"].as_str() {
+                Some(name) => Ok(self.call_tool(name, &params["arguments"])),
+                None => Err((-32602, "Missing tool name".to_string())),
+            },
+            other => Err((-32601, format!("Method not found: {other}"))),
+        };
+        let response = match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err((code, message)) => {
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+            }
+        };
+        Some(response.to_string())
+    }
+
+    /// Serves MCP over stdin/stdout until stdin closes.
+    pub fn serve_stdio(&self) -> std::io::Result<()> {
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout().lock();
+        for line in stdin.lock().lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(reply) = self.handle_message(&line) {
+                writeln!(stdout, "{reply}")?;
+                stdout.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
