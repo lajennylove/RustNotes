@@ -158,7 +158,16 @@ impl Shell {
         let root = std::fs::canonicalize(vault.root()).unwrap_or_else(|_| vault.root().into());
         let session_file = app_core::session::default_state_dir()
             .map(|dir| app_core::session::session_file(&dir, &root));
-        let (server, live) = match mcp::Server::new(vec![(files::VAULT_ID.into(), root)]) {
+        // List in the background: on a network share that can take seconds,
+        // and the window should not wait for it.
+        let options = live::Options {
+            background_scan: true,
+            ..live::Options::default()
+        };
+        let (server, live) = match mcp::Server::with_options(
+            vec![(files::VAULT_ID.into(), root)],
+            options.clone(),
+        ) {
             Ok(server) => {
                 for (_, result) in server.recover_incomplete() {
                     match result {
@@ -177,7 +186,7 @@ impl Shell {
             }
             Err(e) => {
                 warning = Some(format!("File actions are off: {e}"));
-                let live = live::LiveVault::open(vault.root(), live::Options::default())
+                let live = live::LiveVault::open(vault.root(), options)
                     .expect("vault folder is readable");
                 (None, Arc::new(live))
             }
@@ -213,7 +222,7 @@ impl Shell {
         })
         .detach();
 
-        let notes = live.markdown_under("");
+        let notes: Arc<[live::FileRef]> = Arc::from(Vec::new());
         let mut shell = Shell {
             vault,
             live,
@@ -244,7 +253,11 @@ impl Shell {
             notes,
             _subscriptions: subscriptions,
         };
-        shell.rebuild_tree();
+        if shell.live.is_ready() {
+            shell.rebuild_tree();
+        } else {
+            shell.rebuild_tree_in_background(cx);
+        }
         shell.restore_session(window, cx);
         shell.focus.focus(window, cx);
         shell.focus_active_editor(window, cx);
@@ -978,7 +991,9 @@ impl Shell {
             .as_deref()
             .and_then(|p| self.docs.get(p))
             .is_some_and(|o| o.doc.is_dirty());
-        let watch = if self.live.is_watching() {
+        let watch = if !self.live.is_ready() {
+            "loading vault…"
+        } else if self.live.is_watching() {
             "watching"
         } else {
             "polling"

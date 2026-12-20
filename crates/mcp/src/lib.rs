@@ -65,6 +65,15 @@ fn valid_vault_id(id: &str) -> bool {
 impl Server {
     /// Configures vaults from `(id, absolute path)` pairs, with obsidian-mcp's checks.
     pub fn new(vaults: Vec<(String, PathBuf)>) -> Result<Self, String> {
+        Self::with_options(vaults, live::Options::default())
+    }
+
+    /// Like [`Server::new`], with options for each vault's live view (the
+    /// desktop app lists in the background so its window opens at once).
+    pub fn with_options(
+        vaults: Vec<(String, PathBuf)>,
+        options: live::Options,
+    ) -> Result<Self, String> {
         if vaults.is_empty() {
             return Err("At least one --vault is required.".into());
         }
@@ -94,7 +103,7 @@ impl Server {
                     return Err(format!("Vaults '{other_id}' and '{id}' overlap."));
                 }
             }
-            let live = live::LiveVault::open(&root, live::Options::default())
+            let live = live::LiveVault::open(&root, options.clone())
                 .map_err(|e| format!("Vault '{id}' cannot be listed: {e}"))?;
             map.insert(
                 id.clone(),

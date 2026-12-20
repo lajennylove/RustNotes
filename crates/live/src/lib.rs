@@ -31,6 +31,11 @@ pub struct Options {
     /// Full rescan interval. `None` picks 30 s for network paths and no rescans
     /// for local disks (the watcher is enough there).
     pub rescan_interval: Option<Duration>,
+    /// List the vault on a background thread so `open` returns at once (an
+    /// app can show its window while a network share is listed). Listing
+    /// calls wait until that first scan is done, so they never see a
+    /// partial vault.
+    pub background_scan: bool,
 }
 
 impl Default for Options {
@@ -39,6 +44,7 @@ impl Default for Options {
             max_bytes: 5 * 1024 * 1024,
             watch: true,
             rescan_interval: None,
+            background_scan: false,
         }
     }
 }
@@ -113,6 +119,9 @@ struct Inner {
     notes: Mutex<Option<Arc<[FileRef]>>>,
     /// Bumped whenever the file list (or a file's size or time) changes.
     generation: std::sync::atomic::AtomicU64,
+    /// Set once the first full scan is done.
+    ready: Mutex<bool>,
+    ready_changed: std::sync::Condvar,
 }
 
 pub struct LiveVault {
@@ -194,6 +203,18 @@ impl Inner {
         }
         *files = next;
         self.invalidate();
+    }
+
+    fn wait_ready(&self) {
+        let mut ready = self.ready.lock().unwrap();
+        while !*ready {
+            ready = self.ready_changed.wait(ready).unwrap();
+        }
+    }
+
+    fn mark_ready(&self) {
+        *self.ready.lock().unwrap() = true;
+        self.ready_changed.notify_all();
     }
 
     fn invalidate(&self) {
@@ -278,8 +299,21 @@ impl LiveVault {
             files: RwLock::new(BTreeMap::new()),
             notes: Mutex::new(None),
             generation: Default::default(),
+            ready: Mutex::new(false),
+            ready_changed: Default::default(),
         });
-        inner.rescan();
+        if inner.options.background_scan {
+            let scanner = inner.clone();
+            std::thread::Builder::new()
+                .name("live-first-scan".into())
+                .spawn(move || {
+                    scanner.rescan();
+                    scanner.mark_ready();
+                })?;
+        } else {
+            inner.rescan();
+            inner.mark_ready();
+        }
 
         let mut watcher = None;
         if watch {
@@ -310,6 +344,11 @@ impl LiveVault {
         &self.inner.root
     }
 
+    /// `false` while a background first scan is still running.
+    pub fn is_ready(&self) -> bool {
+        *self.inner.ready.lock().unwrap()
+    }
+
     pub fn is_watching(&self) -> bool {
         self.watcher.lock().unwrap().is_some()
     }
@@ -334,6 +373,8 @@ impl LiveVault {
     /// Markdown notes under `folder` (`""` for the whole vault), sorted
     /// case-insensitively. The whole-vault list is cached until a file changes.
     pub fn markdown_under(&self, folder: &str) -> Arc<[FileRef]> {
+        // Wait before taking the cache lock: the first scan takes it too.
+        self.inner.wait_ready();
         let all = {
             let mut cached = self.inner.notes.lock().unwrap();
             cached
@@ -354,6 +395,7 @@ impl LiveVault {
     }
 
     fn snapshot(&self, keep: impl Fn(&str) -> bool) -> Vec<FileRef> {
+        self.inner.wait_ready();
         let files = self.inner.files.read().unwrap();
         files
             .iter()
@@ -503,6 +545,28 @@ mod tests {
             .find(|f| f.rel.ends_with(".png"))
             .unwrap();
         assert_eq!(live.load(&png).unwrap_err(), LoadError::NotUtf8);
+    }
+
+    #[test]
+    fn background_first_scan_is_never_seen_half_done() {
+        let (_d, root) = vault();
+        for i in 0..200 {
+            std::fs::write(root.join(format!("n{i:03}.md")), "x").unwrap();
+        }
+        let live = LiveVault::open(
+            &root,
+            Options {
+                background_scan: true,
+                watch: false,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        // Listing waits for the scan, so it is complete whenever it returns.
+        let notes = live.markdown_under("");
+        assert!(live.is_ready());
+        assert_eq!(notes.len(), 202, "200 + A.md + Sub/b.md");
+        assert_eq!(live.files().len(), 203, "and Sub/pic.png");
     }
 
     #[test]
