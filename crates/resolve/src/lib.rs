@@ -287,7 +287,13 @@ fn replace_target(original: &str, link: &ofm::Link, source: &str, new_path: &str
 /// the vault before the move. Ambiguous and unresolved links stay as they are.
 pub fn rebase_links(text: &str, old_source: &str, new_source: &str, table: &LinkTable) -> String {
     let doc = ofm::parse(text);
-    let moved = |p: String| if p == old_source { new_source.to_string() } else { p };
+    let moved = |p: String| {
+        if p == old_source {
+            new_source.to_string()
+        } else {
+            p
+        }
+    };
     let mut out = String::with_capacity(text.len() + 32);
     let mut last = 0;
     for link in &doc.links {
@@ -311,6 +317,48 @@ pub fn rebase_links(text: &str, old_source: &str, new_source: &str, table: &Link
             link,
             new_source,
             &before,
+        ));
+        last = link.range.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// Rewrites the links of the note `old_source` (now at `new_source`, which
+/// may be the same) after several files moved at once, as when a folder is
+/// renamed. `moves` maps old paths to new ones; `before` and `after` list the
+/// vault before and after the moves. A link is changed only when, read from
+/// its new place against the new vault, it would no longer reach the file it
+/// reached before; every other byte is kept. Ambiguous and unresolved links
+/// stay as they are.
+pub fn rewrite_for_moves(
+    text: &str,
+    old_source: &str,
+    new_source: &str,
+    moves: &HashMap<String, String>,
+    before: &LinkTable,
+    after: &LinkTable,
+) -> String {
+    let doc = ofm::parse(text);
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut last = 0;
+    for link in &doc.links {
+        if link.target.is_empty() {
+            continue;
+        }
+        let Resolution::Resolved(was) = before.resolve_strict(&link.target, old_source) else {
+            continue;
+        };
+        let now = moves.get(&was).cloned().unwrap_or(was);
+        if after.resolve_strict(&link.target, new_source) == Resolution::Resolved(now.clone()) {
+            continue;
+        }
+        out.push_str(&text[last..link.range.start]);
+        out.push_str(&replace_target(
+            &text[link.range.clone()],
+            link,
+            new_source,
+            &now,
         ));
         last = link.range.end;
     }
@@ -505,15 +553,77 @@ mod tests {
     }
 
     #[test]
+    fn folder_moves_fix_links_inside_and_outside() {
+        let old = [
+            "Home.md",
+            "Projects/Alpha.md",
+            "Projects/Sub/Beta.md",
+            "Projects/pic.png",
+        ];
+        let moves: HashMap<String, String> = [
+            ("Projects/Alpha.md", "Work/Alpha.md"),
+            ("Projects/Sub/Beta.md", "Work/Sub/Beta.md"),
+            ("Projects/pic.png", "Work/pic.png"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        let before = LinkTable::new(old);
+        let after = LinkTable::new(
+            old.iter()
+                .map(|p| moves.get(*p).cloned().unwrap_or(p.to_string())),
+        );
+        // Outside note: bare names stay, folder paths follow.
+        let home = "[[Alpha]] [[Projects/Sub/Beta|b]] ![[Projects/pic.png]] [x](Projects/Alpha.md)";
+        assert_eq!(
+            rewrite_for_moves(home, "Home.md", "Home.md", &moves, &before, &after),
+            "[[Alpha]] [[Work/Sub/Beta|b]] ![[Work/pic.png]] [x](Work/Alpha.md)"
+        );
+        // Moved note: relative links inside the folder still work, links out are rebased.
+        let alpha = "[x](Sub/Beta.md) [h](../Home.md) [[Home]]";
+        assert_eq!(
+            rewrite_for_moves(
+                alpha,
+                "Projects/Alpha.md",
+                "Work/Alpha.md",
+                &moves,
+                &before,
+                &after
+            ),
+            alpha
+        );
+        let beta = "[[Projects/Alpha]] [up](../Alpha.md)";
+        assert_eq!(
+            rewrite_for_moves(
+                beta,
+                "Projects/Sub/Beta.md",
+                "Work/Sub/Beta.md",
+                &moves,
+                &before,
+                &after
+            ),
+            "[[Work/Alpha]] [up](../Alpha.md)"
+        );
+    }
+
+    #[test]
     fn rebase_keeps_targets_of_a_moved_note() {
         let t = table();
         let text = "[[Ideas]] [up](../Ideas.md) [same](./Notes.md) [[Projects/Notes]] [[Notes]] [[Nope]]\n";
-        let out = rebase_links(text, "Projects/Project Alpha.md", "Projects/Deep/Project Alpha.md", &t);
+        let out = rebase_links(
+            text,
+            "Projects/Project Alpha.md",
+            "Projects/Deep/Project Alpha.md",
+            &t,
+        );
         assert_eq!(
             out,
             "[[Ideas]] [up](../../Ideas.md) [same](../Notes.md) [[Projects/Notes]] [[Notes]] [[Nope]]\n"
         );
         // Nothing to do when the folder stays the same.
-        assert_eq!(rebase_links(text, "Projects/Project Alpha.md", "Projects/Renamed.md", &t), text);
+        assert_eq!(
+            rebase_links(text, "Projects/Project Alpha.md", "Projects/Renamed.md", &t),
+            text
+        );
     }
 }

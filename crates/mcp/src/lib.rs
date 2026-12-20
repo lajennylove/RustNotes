@@ -9,6 +9,7 @@
 
 mod args;
 pub mod error;
+mod folders;
 pub mod fs;
 pub mod tags;
 mod tools;
@@ -210,6 +211,31 @@ impl Server {
             &["vault", "source", "destination", "update_links", "if_match"],
         )
         .and_then(|a| tools::move_note(&ctx, true, &a));
+        Self::tool_result(name, result)
+    }
+
+    /// Renames or moves a folder with everything in it (`vault`, `source`,
+    /// `destination`), fixing links to and from the moved notes. Journaled like
+    /// a tool call. Not an MCP tool: obsidian-mcp has no folder moves.
+    pub fn move_folder_for_app(&self, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        let name = "obsidian_move_note";
+        let result = args::Args::new(name, arguments, &["vault", "source", "destination"])
+            .and_then(|a| folders::move_folder(&ctx, &a));
+        Self::tool_result(name, result)
+    }
+
+    /// Moves a folder and everything in it to the trash (`vault`, `path`,
+    /// `reason`). Journaled, so `rustnotes recovery restore` undoes it.
+    pub fn delete_folder_for_app(&self, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        let name = "obsidian_delete_note";
+        let result = args::Args::new(name, arguments, &["vault", "path", "reason"])
+            .and_then(|a| folders::delete_folder(&ctx, &a));
         Self::tool_result(name, result)
     }
 

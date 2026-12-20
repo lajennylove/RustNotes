@@ -157,11 +157,18 @@ impl Shell {
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = true;
         self.side = super::Side::Search;
-        self.search_input.update(cx, |input, cx| input.focus(window, cx));
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
-    fn open_hit(&mut self, index: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_hit(
+        &mut self,
+        index: usize,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(hit) = self.search.hits.get(index).cloned() else {
             return;
         };
@@ -260,7 +267,8 @@ impl Shell {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                            let new_tab = e.modifiers.control || e.modifiers.platform;
+                                            let new_tab =
+                                                e.modifiers.control || e.modifiers.platform;
                                             this.open_hit(i, new_tab, window, cx);
                                         }),
                                     )

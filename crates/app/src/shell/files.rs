@@ -8,8 +8,7 @@ use super::{Overlay, Pick, Shell};
 use app_core::document::SaveOutcome;
 use app_core::tree::{self, FileTree};
 use gpui::{
-    Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px,
-    uniform_list,
+    Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
@@ -141,9 +140,8 @@ impl Shell {
         }
         match open.doc.save(&self.vault) {
             Ok(SaveOutcome::Conflict) => {
-                self.status = Some(
-                    format!("{path} changed outside RustNotes; resolve that first.").into(),
-                );
+                self.status =
+                    Some(format!("{path} changed outside RustNotes; resolve that first.").into());
                 false
             }
             Ok(_) => {
@@ -187,8 +185,8 @@ impl Shell {
                 self.workspace.rename(from, &to);
                 if let Some(mut open) = self.docs.remove(from) {
                     open.doc.set_path(to.clone());
-                    open.stamp = super::stamp(&self.vault, &to);
                     self.docs.insert(to.clone(), open);
+                    self.recheck(&to, window, cx);
                 }
                 self.rebuild_tree();
                 self.reveal(&to);
@@ -230,10 +228,132 @@ impl Shell {
         cx.notify();
     }
 
+    /// Open notes inside `folder`.
+    fn open_under(&self, folder: &str) -> Vec<String> {
+        let prefix = format!("{folder}/");
+        self.docs
+            .keys()
+            .filter(|p| p.starts_with(&prefix))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn move_folder(
+        &mut self,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = to.trim().trim_matches('/').to_string();
+        if to.is_empty() || to == from {
+            return;
+        }
+        let open = self.open_under(from);
+        // Links anywhere may be rewritten, so save every unsaved note first.
+        let all: Vec<String> = self.docs.keys().cloned().collect();
+        if !all.iter().all(|p| self.settle(p)) {
+            cx.notify();
+            return;
+        }
+        match self.run_tool(
+            |server, args| server.move_folder_for_app(args),
+            json!({ "source": from, "destination": to }),
+        ) {
+            Ok(data) => {
+                let to = data["destination"].as_str().unwrap_or(&to).to_string();
+                let renamed = |p: &str| format!("{to}{}", &p[from.len()..]);
+                for old in open {
+                    let new = renamed(&old);
+                    self.workspace.rename(&old, &new);
+                    if let Some(mut doc) = self.docs.remove(&old) {
+                        doc.doc.set_path(new.clone());
+                        self.docs.insert(new.clone(), doc);
+                        self.recheck(&new, window, cx);
+                    }
+                }
+                let prefix = format!("{from}/");
+                let expanded: Vec<String> = self.expanded.drain().collect();
+                self.expanded = expanded
+                    .into_iter()
+                    .map(|p| {
+                        if p == from || p.starts_with(&prefix) {
+                            renamed(&p)
+                        } else {
+                            p
+                        }
+                    })
+                    .collect();
+                self.extra_dirs
+                    .retain(|d| d != from && !d.starts_with(&prefix));
+                self.extra_dirs.push(to.clone());
+                // Open notes elsewhere whose links changed were saved first,
+                // so they are clean and reload on the next poll.
+                self.rebuild_tree();
+                self.reveal(&to);
+                let files = data["moved_files"].as_u64().unwrap_or(0);
+                let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
+                self.status = Some(
+                    format!(
+                        "Moved {from} to {to} ({}); updated links in {}.",
+                        plural(files as usize, "file"),
+                        plural(updated, "other note")
+                    )
+                    .into(),
+                );
+                self.focus_active_editor(window, cx);
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_folder(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.run_tool(
+            |server, args| server.delete_folder_for_app(args),
+            json!({ "path": path, "reason": "Deleted in RustNotes" }),
+        ) {
+            Ok(data) => {
+                for p in self.open_under(path) {
+                    self.workspace.remove(&p);
+                    self.docs.remove(&p);
+                }
+                let prefix = format!("{path}/");
+                self.extra_dirs
+                    .retain(|d| d != path && !d.starts_with(&prefix));
+                self.expanded
+                    .retain(|d| d != path && !d.starts_with(&prefix));
+                self.rebuild_tree();
+                let files = data["deleted_files"].as_u64().unwrap_or(0);
+                self.status = Some(
+                    format!(
+                        "Moved {path} ({}) to the trash (rustnotes recovery list can restore it).",
+                        plural(files as usize, "file")
+                    )
+                    .into(),
+                );
+                if let Some(p) = self.workspace.active_path().map(str::to_string) {
+                    self.ensure_doc(&p, window, cx);
+                }
+                self.focus_active_editor(window, cx);
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
     /// Creates `path` and any missing parents, reporting errors to the caller.
     pub(super) fn new_folder_quiet(&mut self, path: &str) -> Result<(), String> {
-        self.tool("obsidian_create_directory", json!({ "path": path, "recursive": true }))
-            .map(|_| ())
+        self.tool(
+            "obsidian_create_directory",
+            json!({ "path": path, "recursive": true }),
+        )
+        .map(|_| ())
     }
 
     pub(super) fn new_folder(&mut self, parent: &str, name: &str, cx: &mut Context<Self>) {
@@ -261,14 +381,34 @@ impl Shell {
         if is_dir {
             vec![
                 ("New note".into(), Pick::NewNoteIn(p.clone())),
-                ("New folder".into(), Pick::Ask(Overlay::NewFolder { parent: p })),
+                (
+                    "New folder".into(),
+                    Pick::Ask(Overlay::NewFolder { parent: p.clone() }),
+                ),
+                (
+                    "Rename folder…".into(),
+                    Pick::Ask(Overlay::RenameFolder { from: p.clone() }),
+                ),
+                (
+                    "Delete folder".into(),
+                    Pick::Ask(Overlay::ConfirmDeleteFolder { path: p }),
+                ),
             ]
         } else if is_note(path) {
             vec![
                 ("Open in new tab".into(), Pick::OpenNewTab(p.clone())),
-                ("Rename…".into(), Pick::Ask(Overlay::Rename { from: p.clone() })),
-                ("Move file to…".into(), Pick::Ask(Overlay::MoveTo { from: p.clone() })),
-                ("Delete".into(), Pick::Ask(Overlay::ConfirmDelete { path: p })),
+                (
+                    "Rename…".into(),
+                    Pick::Ask(Overlay::Rename { from: p.clone() }),
+                ),
+                (
+                    "Move file to…".into(),
+                    Pick::Ask(Overlay::MoveTo { from: p.clone() }),
+                ),
+                (
+                    "Delete".into(),
+                    Pick::Ask(Overlay::ConfirmDelete { path: p }),
+                ),
             ]
         } else {
             vec![(
@@ -294,7 +434,13 @@ impl Shell {
         folders.dedup();
         let current = parent(from);
         folders.retain(|f| f != current);
-        let label = |f: &str| if f.is_empty() { "/".to_string() } else { f.to_string() };
+        let label = |f: &str| {
+            if f.is_empty() {
+                "/".to_string()
+            } else {
+                f.to_string()
+            }
+        };
         let name = from.rsplit('/').next().unwrap_or(from).to_string();
         let order: Vec<usize> = if query.trim().is_empty() {
             (0..folders.len()).take(super::OVERLAY_RESULTS).collect()
@@ -377,7 +523,7 @@ impl Shell {
                                         x: f32::from(e.position.x),
                                         y: f32::from(e.position.y),
                                     });
-                                                    cx.notify();
+                                    cx.notify();
                                 }),
                             )
                     })
@@ -386,5 +532,13 @@ impl Shell {
         )
         .track_scroll(&self.tree_scroll)
         .flex_1()
+    }
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
     }
 }

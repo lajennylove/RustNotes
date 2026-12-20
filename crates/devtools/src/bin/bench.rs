@@ -201,11 +201,21 @@ fn run(path: &str) {
 
     // Desktop app: the file tree is rebuilt whenever the file list changes,
     // and the quick switcher ranks every note on each keystroke.
-    let r = time(5, || app_core::tree::FileTree::build(paths.iter().map(String::as_str), []));
-    report("app: build file tree", &r, &format!("{} files", r.3.file_count()));
+    let r = time(5, || {
+        app_core::tree::FileTree::build(paths.iter().map(String::as_str), [])
+    });
+    report(
+        "app: build file tree",
+        &r,
+        &format!("{} files", r.3.file_count()),
+    );
     let open: std::collections::HashSet<String> = std::collections::HashSet::new();
     let r = time(5, || r.3.visible_rows(&open).len());
-    report("app: visible tree rows (collapsed)", &r, &format!("{} rows", r.3));
+    report(
+        "app: visible tree rows (collapsed)",
+        &r,
+        &format!("{} rows", r.3),
+    );
     let r = time(5, || app_core::fuzzy::rank("note 0499", &paths, 50).len());
     report("app: quick switcher rank", &r, &format!("{} shown", r.3));
     drop(texts);

@@ -36,7 +36,10 @@ pub fn resolve_target(table: &LinkTable, target: &str, source: &str) -> Option<S
 /// Where Obsidian creates the note for an unresolved link: the path as
 /// written, with `.md` added, from the vault root.
 pub fn new_note_path(target: &str) -> String {
-    let t = target.trim().trim_start_matches("./").trim_start_matches('/');
+    let t = target
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/');
     if t.to_ascii_lowercase().ends_with(".md") {
         t.to_string()
     } else {
@@ -45,7 +48,10 @@ pub fn new_note_path(target: &str) -> String {
 }
 
 fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Byte offset of the start of the line that `subpath` names in `text`: the
@@ -88,21 +94,71 @@ pub fn line_col(text: &str, offset: usize) -> (u32, u32) {
     (line, text[start..offset].chars().count() as u32)
 }
 
+/// Where an offset in `old` lands in `new` after an outside change: text
+/// before the changed part keeps its offset, text after it moves with it, and
+/// an offset inside the change goes to its start. Always a char boundary.
+pub fn shift_offset(old: &str, new: &str, offset: usize) -> usize {
+    let offset = offset.min(old.len());
+    let prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut at = if offset >= old.len() - suffix {
+        offset + new.len() - old.len()
+    } else {
+        offset.min(prefix)
+    };
+    at = at.min(new.len());
+    while !new.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offsets_follow_outside_edits() {
+        let old = "one\ntwo\nthree";
+        // A line added above the cursor moves it down with its text.
+        assert_eq!(shift_offset(old, "zero\none\ntwo\nthree", 8), 13);
+        // A change after the cursor leaves it alone.
+        assert_eq!(shift_offset(old, "one\ntwo\nthree!", 2), 2);
+        // Inside a replaced part: to its start.
+        assert_eq!(shift_offset(old, "one\nTWO\nthree", 5), 4);
+        assert_eq!(shift_offset("é", "", 1), 0);
+        assert_eq!(shift_offset("aé", "aéé", 3), 5);
+    }
+
     use super::*;
 
-    const TEXT: &str = "# Top\n\nSee [[Ideas#Later|later]] and [x](Sub/B.md).\n\n## Later\nstuff ^blk\n";
+    const TEXT: &str =
+        "# Top\n\nSee [[Ideas#Later|later]] and [x](Sub/B.md).\n\n## Later\nstuff ^blk\n";
 
     #[test]
     fn finds_the_link_under_the_cursor() {
         let at = TEXT.find("Ideas").unwrap();
         let l = link_at(TEXT, at).unwrap();
-        assert_eq!((l.target.as_str(), l.subpath.as_deref()), ("Ideas", Some("Later")));
+        assert_eq!(
+            (l.target.as_str(), l.subpath.as_deref()),
+            ("Ideas", Some("Later"))
+        );
         let end = TEXT.find("]] and").unwrap() + 2;
         assert!(link_at(TEXT, end).is_some(), "just after ]] still counts");
         assert_eq!(link_at(TEXT, 2), None);
-        assert_eq!(link_at(TEXT, TEXT.find("x]").unwrap()).unwrap().target, "Sub/B.md");
+        assert_eq!(
+            link_at(TEXT, TEXT.find("x]").unwrap()).unwrap().target,
+            "Sub/B.md"
+        );
     }
 
     #[test]
@@ -119,7 +175,10 @@ mod tests {
     #[test]
     fn resolves_and_names_new_notes() {
         let table = LinkTable::new(["Ideas.md", "Sub/B.md"]);
-        assert_eq!(resolve_target(&table, "ideas", "Home.md").as_deref(), Some("Ideas.md"));
+        assert_eq!(
+            resolve_target(&table, "ideas", "Home.md").as_deref(),
+            Some("Ideas.md")
+        );
         assert_eq!(resolve_target(&table, "Missing", "Home.md"), None);
         assert_eq!(new_note_path("New idea"), "New idea.md");
         assert_eq!(new_note_path("./Sub/C.md"), "Sub/C.md");

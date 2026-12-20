@@ -10,7 +10,12 @@ use gpui_component::input::Position;
 impl Shell {
     /// Obsidian's "Follow link under cursor" (`new_tab`: "Open link under
     /// cursor in new tab"). An unresolved link creates its note, as in Obsidian.
-    pub(super) fn follow_link(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow_link(
+        &mut self,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self.workspace.active_path().map(str::to_string) else {
             return;
         };
@@ -60,7 +65,11 @@ impl Shell {
     fn create_at(&mut self, path: &str) -> Result<(), String> {
         if let Some(i) = path.rfind('/') {
             let folder = &path[..i];
-            let exists = self.vault.resolve(folder).map(|p| p.is_dir()).unwrap_or(false);
+            let exists = self
+                .vault
+                .resolve(folder)
+                .map(|p| p.is_dir())
+                .unwrap_or(false);
             if !exists {
                 self.new_folder_quiet(folder)?;
             }
@@ -121,7 +130,11 @@ impl Shell {
         self.workspace = s.workspace;
         self.expanded = s.expanded.into_iter().collect();
         self.sidebar = s.sidebar;
-        self.side = if s.search_side { Side::Search } else { Side::Files };
+        self.side = if s.search_side {
+            Side::Search
+        } else {
+            Side::Files
+        };
         self.refresh_rows();
         let shown: Vec<String> = self
             .workspace

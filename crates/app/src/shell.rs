@@ -16,7 +16,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,23 +42,49 @@ enum Overlay {
     Switcher,
     Palette,
     /// Type a new path for a note (moves it when the folder part changes).
-    Rename { from: String },
+    Rename {
+        from: String,
+    },
     /// Pick a destination folder.
-    MoveTo { from: String },
-    NewFolder { parent: String },
-    ConfirmDelete { path: String },
+    MoveTo {
+        from: String,
+    },
+    NewFolder {
+        parent: String,
+    },
+    ConfirmDelete {
+        path: String,
+    },
+    /// Type a new path for a folder (moves it when the parent part changes).
+    RenameFolder {
+        from: String,
+    },
+    ConfirmDeleteFolder {
+        path: String,
+    },
     /// File-explorer context menu at a window position.
-    Menu { x: f32, y: f32 },
+    Menu {
+        x: f32,
+        y: f32,
+    },
 }
 
 impl Overlay {
     fn has_input(&self) -> bool {
-        !matches!(self, Overlay::Menu { .. } | Overlay::ConfirmDelete { .. })
+        !matches!(
+            self,
+            Overlay::Menu { .. }
+                | Overlay::ConfirmDelete { .. }
+                | Overlay::ConfirmDeleteFolder { .. }
+        )
     }
 
     /// Prompts submit what was typed rather than a pick.
     fn submits_text(&self) -> bool {
-        matches!(self, Overlay::Rename { .. } | Overlay::NewFolder { .. })
+        matches!(
+            self,
+            Overlay::Rename { .. } | Overlay::NewFolder { .. } | Overlay::RenameFolder { .. }
+        )
     }
 }
 
@@ -69,8 +95,12 @@ enum Pick {
     Create(String),
     Command(&'static str),
     NewNoteIn(String),
-    MoveTo { from: String, to: String },
+    MoveTo {
+        from: String,
+        to: String,
+    },
     Delete(String),
+    DeleteFolder(String),
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
     Cancel,
@@ -186,16 +216,15 @@ impl Shell {
             }
             Err(e) => {
                 warning = Some(format!("File actions are off: {e}"));
-                let live = live::LiveVault::open(vault.root(), options)
-                    .expect("vault folder is readable");
+                let live =
+                    live::LiveVault::open(vault.root(), options).expect("vault folder is readable");
                 (None, Arc::new(live))
             }
         };
 
         let overlay_input = cx.new(|cx| InputState::new(window, cx));
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search in all files…")
-        });
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search in all files…"));
         let subscriptions = vec![
             cx.subscribe_in(&overlay_input, window, Self::on_overlay_input),
             cx.subscribe_in(&search_input, window, Self::on_search_input),
@@ -215,7 +244,10 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update_in(cx, |s, window, cx| s.tick(window, cx)).is_err() {
+                if this
+                    .update_in(cx, |s, window, cx| s.tick(window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -395,39 +427,7 @@ impl Shell {
         let paths: Vec<String> = self.docs.keys().cloned().collect();
         let mut changed = false;
         for path in paths {
-            let due = self.docs[&path]
-                .last_edit
-                .is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER);
-            if due {
-                self.save(&path);
-                changed = true;
-            }
-            let now = stamp(&self.vault, &path);
-            let open = self.docs.get_mut(&path).unwrap();
-            if now == open.stamp {
-                continue;
-            }
-            open.stamp = now;
-            match open.doc.disk_changed(&self.vault) {
-                Ok(DiskReaction::Reloaded) => {
-                    let text = open.doc.text().to_string();
-                    open.editor.update(cx, |e, cx| e.set_value(text, window, cx));
-                    changed = true;
-                }
-                Ok(DiskReaction::Conflict) => {
-                    self.status = Some(format!("{path} changed outside RustNotes.").into());
-                    changed = true;
-                }
-                Ok(DiskReaction::Deleted) => {
-                    self.status = Some(
-                        format!("{path} was deleted or moved outside RustNotes; saving recreates it.")
-                            .into(),
-                    );
-                    changed = true;
-                }
-                Ok(DiskReaction::Unchanged) => {}
-                Err(e) => self.status = Some(format!("Cannot read {path}: {e}").into()),
-            }
+            changed |= self.check_disk(&path, window, cx);
         }
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
@@ -436,6 +436,62 @@ impl Shell {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Autosaves `path` if due, then reacts to changes on disk: a clean note
+    /// reloads, an edited one reports the conflict. True if anything changed.
+    fn check_disk(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let path = path.to_string();
+        let due = self.docs[&path]
+            .last_edit
+            .is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER);
+        if due {
+            self.save(&path);
+            changed = true;
+        }
+        let now = stamp(&self.vault, &path);
+        let open = self.docs.get_mut(&path).unwrap();
+        if now == open.stamp {
+            return changed;
+        }
+        open.stamp = now;
+        match open.doc.disk_changed(&self.vault) {
+            Ok(DiskReaction::Reloaded) => {
+                let text = open.doc.text().to_string();
+                open.editor.update(cx, |e, cx| {
+                    let old = e.value().to_string();
+                    let at = app_core::links::shift_offset(&old, &text, e.cursor());
+                    let (line, col) = app_core::links::line_col(&text, at);
+                    e.set_value(text, window, cx);
+                    e.set_cursor_position(Position::new(line, col), window, cx);
+                });
+                changed = true;
+            }
+            Ok(DiskReaction::Conflict) => {
+                self.status = Some(format!("{path} changed outside RustNotes.").into());
+                changed = true;
+            }
+            Ok(DiskReaction::Deleted) => {
+                self.status = Some(
+                    format!("{path} was deleted or moved outside RustNotes; saving recreates it.")
+                        .into(),
+                );
+                changed = true;
+            }
+            Ok(DiskReaction::Unchanged) => {}
+            Err(e) => self.status = Some(format!("Cannot read {path}: {e}").into()),
+        }
+        changed
+    }
+
+    /// After a move the note's bytes may differ (its links were rebased):
+    /// forget the stamp and check now, so the editor shows what is on disk.
+    pub(crate) fn recheck(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.docs.get_mut(path) {
+            open.stamp = None;
+        }
+        self.check_disk(path, window, cx);
     }
 
     fn resolve_conflict(&mut self, keep_mine: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,14 +515,21 @@ impl Shell {
         } else {
             open.doc.take_theirs();
             let text = open.doc.text().to_string();
-            open.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+            open.editor
+                .update(cx, |e, cx| e.set_value(text, window, cx));
             open.stamp = stamp(&self.vault, &path);
             self.status = None;
         }
         cx.notify();
     }
 
-    fn create_note(&mut self, folder: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_note(
+        &mut self,
+        folder: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = name.trim().trim_end_matches(".md");
         let name = if name.is_empty() { "Untitled" } else { name };
         let base = if folder.is_empty() {
@@ -476,7 +539,12 @@ impl Shell {
         };
         let mut path = format!("{base}.md");
         let mut n = 1;
-        while self.vault.resolve(&path).map(|p| p.exists()).unwrap_or(true) {
+        while self
+            .vault
+            .resolve(&path)
+            .map(|p| p.exists())
+            .unwrap_or(true)
+        {
             path = format!("{base} {n}.md");
             n += 1;
             if n > 10_000 {
@@ -633,8 +701,11 @@ impl Shell {
                 from.strip_suffix(".md").unwrap_or(from).to_string(),
             ),
             Overlay::MoveTo { .. } => ("Type a folder…", String::new()),
+            Overlay::RenameFolder { from } => ("New folder path", from.clone()),
             Overlay::NewFolder { .. } => ("Folder name", String::new()),
-            Overlay::ConfirmDelete { .. } | Overlay::Menu { .. } => ("", String::new()),
+            Overlay::ConfirmDelete { .. }
+            | Overlay::ConfirmDeleteFolder { .. }
+            | Overlay::Menu { .. } => ("", String::new()),
         };
         let has_input = kind.has_input();
         self.overlay = Some(kind);
@@ -656,6 +727,7 @@ impl Shell {
         let text = self.overlay_input.read(cx).value().to_string();
         match self.overlay.take() {
             Some(Overlay::Rename { from }) => self.move_file(&from, &text, window, cx),
+            Some(Overlay::RenameFolder { from }) => self.move_folder(&from, &text, window, cx),
             Some(Overlay::NewFolder { parent }) => {
                 self.new_folder(&parent, &text, cx);
                 self.focus_active_editor(window, cx);
@@ -687,7 +759,10 @@ impl Shell {
         let query = self.overlay_input.read(cx).value().to_string();
         self.selected = 0;
         self.picks = match &self.overlay {
-            None | Some(Overlay::Rename { .. } | Overlay::NewFolder { .. }) => Vec::new(),
+            None
+            | Some(
+                Overlay::Rename { .. } | Overlay::NewFolder { .. } | Overlay::RenameFolder { .. },
+            ) => Vec::new(),
             // The menu's entries are set when it opens.
             Some(Overlay::Menu { .. }) => self.picks.clone(),
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
@@ -695,6 +770,13 @@ impl Shell {
                 (
                     format!("Move {path} to the trash").into(),
                     Pick::Delete(path.clone()),
+                ),
+                ("Cancel".into(), Pick::Cancel),
+            ],
+            Some(Overlay::ConfirmDeleteFolder { path }) => vec![
+                (
+                    format!("Move {path} and everything in it to the trash").into(),
+                    Pick::DeleteFolder(path.clone()),
                 ),
                 ("Cancel".into(), Pick::Cancel),
             ],
@@ -718,7 +800,12 @@ impl Shell {
                 } else {
                     fuzzy::rank(&query, &paths, OVERLAY_RESULTS)
                         .into_iter()
-                        .map(|(i, _)| (paths[i].to_string().into(), Pick::Open(paths[i].to_string())))
+                        .map(|(i, _)| {
+                            (
+                                paths[i].to_string().into(),
+                                Pick::Open(paths[i].to_string()),
+                            )
+                        })
                         .collect()
                 };
                 let exact = paths
@@ -777,6 +864,7 @@ impl Shell {
             Pick::NewNoteIn(folder) => self.create_note(&folder, "Untitled", window, cx),
             Pick::MoveTo { from, to } => self.move_file(&from, &to, window, cx),
             Pick::Delete(path) => self.delete_file(&path, window, cx),
+            Pick::DeleteFolder(path) => self.delete_folder(&path, window, cx),
             Pick::Ask(kind) => self.show_overlay(kind, window, cx),
             Pick::Cancel => self.focus_active_editor(window, cx),
             Pick::Command(id) => {
@@ -943,7 +1031,10 @@ impl Shell {
                         }),
                     )
                     .into_any_element(),
-                None => div().p_4().child(format!("{path} is not loaded")).into_any_element(),
+                None => div()
+                    .p_4()
+                    .child(format!("{path} is not loaded"))
+                    .into_any_element(),
             },
             None => div()
                 .flex_1()
@@ -1075,6 +1166,8 @@ impl Shell {
             Overlay::NewFolder { .. } => Some("New folder (Enter to create)"),
             Overlay::MoveTo { .. } => Some("Move file to…"),
             Overlay::ConfirmDelete { .. } => Some("Delete file"),
+            Overlay::RenameFolder { .. } => Some("Rename folder (Enter to confirm)"),
+            Overlay::ConfirmDeleteFolder { .. } => Some("Delete folder"),
             _ => None,
         };
         let panel = div()
@@ -1098,8 +1191,17 @@ impl Shell {
                         .child(t),
                 )
             })
-            .when(kind.has_input(), |d| d.child(Input::new(&self.overlay_input)))
-            .child(div().id("picks").flex().flex_col().overflow_y_scroll().children(rows));
+            .when(kind.has_input(), |d| {
+                d.child(Input::new(&self.overlay_input))
+            })
+            .child(
+                div()
+                    .id("picks")
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(rows),
+            );
         // Clicking outside closes the overlay.
         let backdrop = div()
             .id("backdrop")
@@ -1109,11 +1211,15 @@ impl Shell {
             .size_full()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.hide_overlay(window, cx)),
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                    this.hide_overlay(window, cx)
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.hide_overlay(window, cx)),
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                    this.hide_overlay(window, cx)
+                }),
             );
         match kind {
             Overlay::Menu { x, y } => backdrop

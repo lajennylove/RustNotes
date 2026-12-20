@@ -66,7 +66,11 @@ impl Session {
             workspace: Workspace::restore(&v["workspace"], &exists),
             expanded: v["expanded"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default(),
             sidebar: v["sidebar"].as_bool().unwrap_or(true),
             search_side: v["side"] == "search",
@@ -76,7 +80,9 @@ impl Session {
 
 /// Writes `json` to `file` atomically; refuses a path inside the vault.
 pub fn save(file: &Path, json: &str, vault_root: &Path) -> std::io::Result<()> {
-    let dir = file.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    let dir = file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no folder"))?;
     // Check before creating anything: resolve the deepest existing ancestor.
     let mut existing = dir.to_path_buf();
     let mut rest = Vec::new();
@@ -142,7 +148,10 @@ mod tests {
         let vault = tempfile::tempdir().unwrap();
         let inside = vault.path().join("state/session.json");
         assert!(save(&inside, "{}", vault.path()).is_err());
-        assert!(!vault.path().join("state").exists(), "nothing created in the vault");
+        assert!(
+            !vault.path().join("state").exists(),
+            "nothing created in the vault"
+        );
         let other = tempfile::tempdir().unwrap();
         let file = other.path().join("s/session.json");
         save(&file, "{\"a\":1}", vault.path()).unwrap();

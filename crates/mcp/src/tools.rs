@@ -23,7 +23,11 @@ const SEARCH_BATCH: usize = 2048;
 
 /// Runs a transaction, then refreshes the changed paths in the live cache so the
 /// next call sees them immediately (without waiting for the file watcher).
-fn commit(fs: &VaultFs, changes: Vec<Change>, touched: &[String]) -> Result<String, ToolFailure> {
+pub(crate) fn commit(
+    fs: &VaultFs,
+    changes: Vec<Change>,
+    touched: &[String],
+) -> Result<String, ToolFailure> {
     let result = txn::run(&fs.root, changes);
     fs.live.refresh_paths(touched);
     result
@@ -32,7 +36,7 @@ fn commit(fs: &VaultFs, changes: Vec<Change>, touched: &[String]) -> Result<Stri
 /// Case-insensitive `text.to_lowercase().contains(needle)` without lowercasing
 /// the text when `needle` is ASCII. U+0130 and U+212A are the only characters
 /// whose lowercase form contains ASCII letters, so they force the slow path.
-fn contains_folded(text: &str, needle: &str) -> bool {
+pub(crate) fn contains_folded(text: &str, needle: &str) -> bool {
     if needle.is_ascii() {
         if live::contains_ascii_ci(text.as_bytes(), needle.as_bytes()) {
             return true;
@@ -77,7 +81,7 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn vault(&self, id: &str) -> Result<&VaultFs, ToolFailure> {
+    pub(crate) fn vault(&self, id: &str) -> Result<&VaultFs, ToolFailure> {
         self.vaults.get(id).ok_or_else(|| {
             ToolFailure::new(
                 "VAULT_NOT_FOUND",

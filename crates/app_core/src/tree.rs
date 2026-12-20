@@ -107,8 +107,12 @@ impl FileTree {
     /// Rows currently shown, given the set of expanded folder paths.
     pub fn visible_rows(&self, expanded: &HashSet<String>) -> Vec<Row> {
         let mut out = Vec::new();
-        let mut stack: Vec<(usize, usize)> =
-            self.nodes[0].children.iter().rev().map(|&c| (c, 0)).collect();
+        let mut stack: Vec<(usize, usize)> = self.nodes[0]
+            .children
+            .iter()
+            .rev()
+            .map(|&c| (c, 0))
+            .collect();
         while let Some((i, depth)) = stack.pop() {
             let n = &self.nodes[i];
             let open = n.is_dir && expanded.contains(&n.path);
@@ -153,23 +157,42 @@ mod tests {
 
     fn names(rows: &[Row]) -> Vec<String> {
         rows.iter()
-            .map(|r| format!("{}{}{}", "  ".repeat(r.depth), r.name, if r.is_dir { "/" } else { "" }))
+            .map(|r| {
+                format!(
+                    "{}{}{}",
+                    "  ".repeat(r.depth),
+                    r.name,
+                    if r.is_dir { "/" } else { "" }
+                )
+            })
             .collect()
     }
 
     #[test]
     fn folders_first_case_insensitive_and_collapsed() {
         let tree = FileTree::build(
-            ["b.md", "A.md", "z/x.md", "Daily/2024.md", "img.png", "z/y/deep.md"],
+            [
+                "b.md",
+                "A.md",
+                "z/x.md",
+                "Daily/2024.md",
+                "img.png",
+                "z/y/deep.md",
+            ],
             ["Empty"],
         );
         assert_eq!(tree.file_count(), 6);
         let rows = tree.visible_rows(&HashSet::new());
-        assert_eq!(names(&rows), ["Daily/", "Empty/", "z/", "A", "b", "img.png"]);
+        assert_eq!(
+            names(&rows),
+            ["Daily/", "Empty/", "z/", "A", "b", "img.png"]
+        );
         let open: HashSet<String> = ["z".to_string(), "z/y".to_string()].into();
         assert_eq!(
             names(&tree.visible_rows(&open)),
-            ["Daily/", "Empty/", "z/", "  y/", "    deep", "  x", "A", "b", "img.png"]
+            [
+                "Daily/", "Empty/", "z/", "  y/", "    deep", "  x", "A", "b", "img.png"
+            ]
         );
         // A collapsed parent hides an expanded child.
         let open: HashSet<String> = ["z/y".to_string()].into();
