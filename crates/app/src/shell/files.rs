@@ -230,6 +230,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// Creates `path` and any missing parents, reporting errors to the caller.
+    pub(super) fn new_folder_quiet(&mut self, path: &str) -> Result<(), String> {
+        self.tool("obsidian_create_directory", json!({ "path": path, "recursive": true }))
+            .map(|_| ())
+    }
+
     pub(super) fn new_folder(&mut self, parent: &str, name: &str, cx: &mut Context<Self>) {
         let name = name.trim().trim_matches('/');
         if name.is_empty() {

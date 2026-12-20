@@ -200,6 +200,7 @@ dependencies = [
  "live",
  "mcp",
  "rayon",
+ "resolve",
  "search",
  "serde_json",
  "vault",
@@ -209,8 +210,11 @@ dependencies = [
 name = "app_core"
 version = "0.1.0"
 dependencies = [
+ "ofm",
  "rayon",
+ "resolve",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "vault",
 ]

@@ -2,6 +2,7 @@
 //! quick switcher, command palette and status bar.
 
 mod files;
+mod nav;
 mod search;
 
 use app_core::commands::{self, COMMANDS};
@@ -102,6 +103,9 @@ pub struct Shell {
     /// Focus for the window itself, so keys reach the shell when no editor
     /// or text field has focus (menus, confirmations, empty tabs).
     focus: FocusHandle,
+    /// Where the window layout is kept (outside the vault), if anywhere.
+    session_file: Option<std::path::PathBuf>,
+    saved_session: String,
     workspace: Workspace,
     docs: HashMap<String, OpenDoc>,
     keymap: Keymap,
@@ -152,6 +156,8 @@ impl Shell {
         // Share the server's watcher; finish any write an earlier crash left
         // half done before showing files.
         let root = std::fs::canonicalize(vault.root()).unwrap_or_else(|_| vault.root().into());
+        let session_file = app_core::session::default_state_dir()
+            .map(|dir| app_core::session::session_file(&dir, &root));
         let (server, live) = match mcp::Server::new(vec![(files::VAULT_ID.into(), root)]) {
             Ok(server) => {
                 for (_, result) in server.recover_incomplete() {
@@ -184,7 +190,17 @@ impl Shell {
         let subscriptions = vec![
             cx.subscribe_in(&overlay_input, window, Self::on_overlay_input),
             cx.subscribe_in(&search_input, window, Self::on_search_input),
+            // Unsaved edits must survive quitting within the autosave delay.
+            cx.on_app_quit(|this: &mut Self, _cx| {
+                this.save_everything();
+                async {}
+            }),
         ];
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = weak.update(cx, |this, _cx| this.save_everything());
+            true
+        });
 
         // Background tick: autosave and outside-change checks.
         cx.spawn_in(window, async move |this, cx| {
@@ -214,6 +230,8 @@ impl Shell {
             search_task: None,
             tree_task: None,
             focus: cx.focus_handle(),
+            session_file,
+            saved_session: String::new(),
             workspace: Workspace::default(),
             docs: HashMap::new(),
             keymap,
@@ -227,7 +245,9 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         shell.rebuild_tree();
+        shell.restore_session(window, cx);
         shell.focus.focus(window, cx);
+        shell.focus_active_editor(window, cx);
         shell
     }
 
@@ -296,6 +316,9 @@ impl Shell {
     }
 
     fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.workspace.active_path().map(str::to_string) {
+            self.ensure_doc(&p, window, cx);
+        }
         match self.workspace.active_path().and_then(|p| self.docs.get(p)) {
             Some(open) => open.editor.update(cx, |e, cx| e.focus(window, cx)),
             None => self.focus.focus(window, cx),
@@ -396,6 +419,7 @@ impl Shell {
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
         }
+        self.save_session();
         if changed {
             cx.notify();
         }
@@ -458,6 +482,13 @@ impl Shell {
     }
 
     // -- Commands ----------------------------------------------------------
+
+    fn close_tab(&mut self, pane: usize, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.close_tab(pane, tab);
+        self.release_unused_docs();
+        self.focus_active_editor(window, cx);
+        cx.notify();
+    }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
@@ -529,6 +560,8 @@ impl Shell {
             }
             "app:toggle-left-sidebar" => self.sidebar = !self.sidebar,
             "global-search:open" => self.open_search(window, cx),
+            "editor:follow-link" => self.follow_link(false, window, cx),
+            "editor:open-link-in-new-leaf" => self.follow_link(true, window, cx),
             _ => {}
         }
         cx.notify();
@@ -839,17 +872,44 @@ impl Shell {
                 .border_color(theme.border)
                 .when(active, |d| d.bg(theme.background))
                 .when(!active, |d| d.text_color(theme.muted_foreground))
+                .flex()
+                .items_center()
+                .gap_2()
                 .child(format!(
                     "{}{}{title}",
                     if tab.pinned { "📌 " } else { "" },
                     if dirty { "● " } else { "" }
                 ))
+                .when(!tab.pinned, |d| {
+                    d.child(
+                        div()
+                            .id(("close-tab", index * 10_000 + t))
+                            .px_1()
+                            .rounded_sm()
+                            .text_color(theme.muted_foreground)
+                            .hover(|d| d.bg(theme.secondary_hover).text_color(theme.foreground))
+                            .child("×")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                                    this.close_tab(index, t, window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    )
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
                         this.workspace.select_tab(index, t);
                         this.focus_active_editor(window, cx);
                         cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.close_tab(index, t, window, cx);
                     }),
                 )
         });
@@ -859,6 +919,16 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .child(Editor::new(&open.editor).h_full().bordered(false))
+                    // Ctrl/Cmd+click follows a link (the click has already
+                    // moved the cursor onto it).
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                            if e.modifiers.control || e.modifiers.platform {
+                                this.follow_link(false, window, cx);
+                            }
+                        }),
+                    )
                     .into_any_element(),
                 None => div().p_4().child(format!("{path} is not loaded")).into_any_element(),
             },

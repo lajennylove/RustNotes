@@ -5,5 +5,7 @@ pub mod commands;
 pub mod document;
 pub mod fuzzy;
 pub mod hotkeys;
+pub mod links;
+pub mod session;
 pub mod tree;
 pub mod workspace;

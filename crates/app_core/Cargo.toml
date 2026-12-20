@@ -7,8 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ofm.workspace = true
 rayon.workspace = true
+resolve.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 vault.workspace = true
 
 [dev-dependencies]

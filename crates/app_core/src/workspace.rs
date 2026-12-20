@@ -124,24 +124,86 @@ impl Workspace {
     /// Closes the active tab; an emptied pane closes too (the last pane keeps
     /// one empty tab).
     pub fn close_active_tab(&mut self) {
-        let pane_index = self.active_pane;
-        let pane = self.pane_mut();
-        if pane.tabs.is_empty() {
+        let (p, t) = (self.active_pane, self.pane().active);
+        self.close_tab(p, t);
+    }
+
+    /// Closes tab `tab` of pane `pane`, with the same rules.
+    pub fn close_tab(&mut self, pane_index: usize, tab: usize) {
+        let Some(pane) = self.panes.get_mut(pane_index) else {
+            return;
+        };
+        if tab >= pane.tabs.len() {
             return;
         }
-        pane.tabs.remove(pane.active);
-        if pane.active >= pane.tabs.len() {
-            pane.active = pane.tabs.len().saturating_sub(1);
+        pane.tabs.remove(tab);
+        if tab < pane.active || pane.active >= pane.tabs.len() {
+            pane.active = pane.active.saturating_sub(1);
         }
         if !pane.tabs.is_empty() {
             return;
         }
         if self.panes.len() > 1 {
             self.panes.remove(pane_index);
-            self.active_pane = pane_index.min(self.panes.len() - 1);
+            if self.active_pane > pane_index || self.active_pane >= self.panes.len() {
+                self.active_pane = self.active_pane.saturating_sub(1);
+            }
         } else {
             self.panes[0].tabs.push(Tab::default());
+            self.panes[0].active = 0;
         }
+    }
+
+    /// Paths and pins of every tab, for [`Workspace::restore`] (history is
+    /// not kept).
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "active_pane": self.active_pane,
+            "panes": self.panes.iter().map(|p| serde_json::json!({
+                "active": p.active,
+                "tabs": p.tabs.iter().map(|t| serde_json::json!({
+                    "path": t.path, "pinned": t.pinned,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Rebuilds a workspace from [`Workspace::snapshot`]; tabs whose note no
+    /// longer `exists` are dropped, and empty panes with them.
+    pub fn restore(v: &serde_json::Value, exists: impl Fn(&str) -> bool) -> Workspace {
+        let mut panes = Vec::new();
+        let mut active_pane = v["active_pane"].as_u64().unwrap_or(0) as usize;
+        for (pi, p) in v["panes"].as_array().into_iter().flatten().enumerate() {
+            let mut active = p["active"].as_u64().unwrap_or(0) as usize;
+            let mut tabs = Vec::new();
+            for (ti, t) in p["tabs"].as_array().into_iter().flatten().enumerate() {
+                let path = t["path"].as_str().map(String::from);
+                if path.as_deref().is_some_and(|p| !exists(p)) {
+                    if ti < active {
+                        active -= 1;
+                    }
+                    continue;
+                }
+                tabs.push(Tab {
+                    path,
+                    pinned: t["pinned"].as_bool().unwrap_or(false),
+                    ..Tab::default()
+                });
+            }
+            if tabs.is_empty() {
+                if pi < active_pane {
+                    active_pane -= 1;
+                }
+                continue;
+            }
+            active = active.min(tabs.len() - 1);
+            panes.push(Pane { tabs, active });
+        }
+        if panes.is_empty() {
+            return Workspace::default();
+        }
+        active_pane = active_pane.min(panes.len() - 1);
+        Workspace { panes, active_pane }
     }
 
     pub fn select_tab(&mut self, pane: usize, tab: usize) {
@@ -300,6 +362,26 @@ mod tests {
         assert_eq!(w.active_path(), Some("b.md"));
         w.close_active_tab();
         assert_eq!((w.pane().tabs.len(), w.active_path()), (1, None));
+    }
+
+    #[test]
+    fn close_any_tab_keeps_the_right_one_active() {
+        let mut w = Workspace::default();
+        w.open("A.md");
+        w.open_in_new_tab("B.md");
+        w.open_in_new_tab("C.md");
+        w.close_tab(0, 0);
+        assert_eq!(w.active_path(), Some("C.md"));
+        w.close_tab(0, 1);
+        assert_eq!(w.active_path(), Some("B.md"));
+        w.split_right();
+        w.open("D.md");
+        w.close_tab(0, 0);
+        assert_eq!(w.panes.len(), 1);
+        assert_eq!(w.active_path(), Some("D.md"));
+        w.close_tab(0, 0);
+        assert_eq!(w.panes[0].tabs.len(), 1);
+        assert_eq!(w.active_path(), None);
     }
 
     #[test]

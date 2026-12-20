@@ -114,6 +114,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "editor:follow-link",
+        name: "Follow link under cursor",
+        default_keys: &[(&["Alt"], "Enter")],
+    },
+    Command {
+        id: "editor:open-link-in-new-leaf",
+        name: "Open link under cursor in new tab",
+        default_keys: &[(&["Mod"], "Enter")],
+    },
+    Command {
         id: "global-search:open",
         name: "Search: Search in all files",
         default_keys: &[(&["Mod", "Shift"], "F")],
