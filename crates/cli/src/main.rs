@@ -9,6 +9,8 @@
 //!   `--http <addr>` serves MCP Streamable HTTP at `http://<addr>/mcp` instead
 //!   (loopback only unless `RUSTNOTES_MCP_TOKEN` is set; with it set, clients
 //!   must send `Authorization: Bearer <token>`).
+//! - `rustnotes search [--match-case] <vault> <query>`: Obsidian search syntax
+//!   (`tag:`, `line:(…)`, `[property:value]`, `/regex/`, …), read-only.
 //! - `rustnotes recovery list --vault ...` / `recovery restore --vault ... --id <id>`:
 //!   the transaction journal in `.obsidian-mcp/transactions` (shared with obsidian-mcp).
 
@@ -19,6 +21,7 @@ use std::time::Instant;
 const USAGE: &str = "usage:
   rustnotes index [--no-cache] <path-to-vault>
   rustnotes mcp --vault <id>=<absolute-path> [--vault ...] [--http <host:port>]
+  rustnotes search [--match-case] <path-to-vault> <query>
   rustnotes recovery list --vault <id>=<absolute-path> [...]
   rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
 
@@ -29,6 +32,10 @@ fn main() -> ExitCode {
         Some("index") if args.len() == 3 && args[1] == "--no-cache" => index(&args[2], false),
         Some("mcp" | "serve") => mcp(&args[1..]),
         Some("recovery") => recovery(&args[1..]),
+        Some("search") if args.len() == 3 => search_cmd(&args[1], &args[2], false),
+        Some("search") if args.len() == 4 && args[1] == "--match-case" => {
+            search_cmd(&args[2], &args[3], true)
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -172,6 +179,60 @@ fn recovery(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err(USAGE.into()),
     }
+    Ok(())
+}
+
+fn search_cmd(path: &str, query: &str, match_case: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use rayon::prelude::*;
+    let query = search::Query::parse(query, match_case)?;
+    let started = Instant::now();
+    let vault = vault::Vault::open(path)?;
+    let files = vault.files_with_meta();
+    let texts: Vec<Option<String>> = files
+        .par_iter()
+        .map(|f| {
+            let lower = f.path.to_ascii_lowercase();
+            if !(lower.ends_with(".md") || lower.ends_with(".canvas")) {
+                return None;
+            }
+            let bytes = vault.read(&f.path).ok()?.bytes;
+            String::from_utf8(bytes).ok()
+        })
+        .collect();
+    let read = started.elapsed();
+    let notes: Vec<search::Note> = files
+        .iter()
+        .zip(&texts)
+        .map(|(f, t)| search::Note {
+            modified: f.modified,
+            ..search::Note::new(&f.path, t.as_deref())
+        })
+        .collect();
+    let t = Instant::now();
+    let hits = query.search(&notes, search::Sort::NameAsc);
+    let searched = t.elapsed();
+    for hit in &hits {
+        let text = texts[hit.index].as_deref().unwrap_or("");
+        let matches = query.highlights(&notes[hit.index]);
+        match matches.first() {
+            Some(r) => {
+                let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+                let line_end = text[r.end..].find('\n').map_or(text.len(), |i| r.end + i);
+                let line: String = text[line_start..line_end]
+                    .trim()
+                    .chars()
+                    .take(100)
+                    .collect();
+                println!("{}  ({} matches)  {line}", hit.path, matches.len());
+            }
+            None => println!("{}", hit.path),
+        }
+    }
+    eprintln!(
+        "{} of {} files matched; read {read:.1?}, searched {searched:.1?}",
+        hits.len(),
+        files.len()
+    );
     Ok(())
 }
 

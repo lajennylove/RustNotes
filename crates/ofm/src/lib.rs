@@ -231,6 +231,80 @@ fn list_property(raw: &str, keys: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
+/// One top-level frontmatter property, read leniently for search and display.
+/// (Saving never goes through this: the raw YAML is kept byte-for-byte.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Property {
+    pub key: String,
+    /// Scalar or list items, unquoted. Empty for `key: []` and `key: ""`
+    /// gives one empty string.
+    pub values: Vec<String>,
+    /// `key:` with nothing after it (Obsidian's "null" property).
+    pub null: bool,
+}
+
+/// Top-level properties of a frontmatter block (`Frontmatter::raw`), in order.
+/// Handles `key: value`, quoted keys and values, inline `[a, b]` lists, `- item`
+/// lists and `|`/`>` block scalars; nested mappings become their raw lines.
+pub fn properties(raw: &str) -> Vec<Property> {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        let top = !line.starts_with([' ', '\t']) && !line.trim_start().starts_with(['#', '-']);
+        let Some((key, value)) = line.split_once(':').filter(|_| top) else {
+            continue;
+        };
+        let key = unquote(key.trim()).to_string();
+        if key.is_empty() {
+            continue;
+        }
+        // Following lines that belong to this key: indented, list items, blanks.
+        let start = i;
+        while i < lines.len()
+            && (lines[i].trim().is_empty()
+                || lines[i].starts_with([' ', '\t'])
+                || lines[i].trim_start().starts_with('-'))
+        {
+            i += 1;
+        }
+        let body: Vec<&str> = lines[start..i]
+            .iter()
+            .copied()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let value = value.trim();
+        let (values, null) = if value.is_empty() {
+            let items: Vec<String> = body
+                .iter()
+                .map(|l| match l.trim_start().strip_prefix('-') {
+                    Some(item) => unquote(item.trim()).to_string(),
+                    None => l.trim().to_string(),
+                })
+                .collect();
+            let null = items.is_empty();
+            (items, null)
+        } else if value.starts_with(['|', '>']) {
+            let sep = if value.starts_with('|') { "\n" } else { " " };
+            let text: Vec<&str> = body.iter().map(|l| l.trim()).collect();
+            (vec![text.join(sep)], false)
+        } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            let items = inner
+                .split(',')
+                .map(|v| unquote(v.trim()).to_string())
+                .filter(|v| !v.is_empty())
+                .collect();
+            (items, false)
+        } else {
+            (vec![unquote(value).to_string()], false)
+        };
+        out.push(Property { key, values, null });
+    }
+    out
+}
+
 fn unquote(s: &str) -> &str {
     for q in ['"', '\''] {
         if let Some(inner) = s.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {

@@ -167,6 +167,39 @@ fn run(path: &str) {
         report(label, &r, &count(&r.3));
     }
 
+    // Obsidian search syntax (the app's search pane) over in-memory texts.
+    let paths = vault.notes();
+    let texts: Vec<String> = paths
+        .iter()
+        .map(|p| String::from_utf8(vault.read(p).unwrap().bytes).unwrap_or_default())
+        .collect();
+    // Parsed documents come from the index in the app.
+    let docs: Vec<ofm::Document> = texts.iter().map(|t| ofm::parse(t)).collect();
+    let notes: Vec<search::Note> = paths
+        .iter()
+        .zip(&texts)
+        .zip(&docs)
+        .map(|((p, t), d)| search::Note {
+            doc: Some(d),
+            ..search::Note::new(p, Some(t))
+        })
+        .collect();
+    for (label, q) in [
+        ("obsidian search: two words", "latency budget"),
+        ("obsidian search: no match", "zzqx-not-here"),
+        ("obsidian search: tag + not", "tag:#project -draft"),
+        ("obsidian search: line:( )", "line:(rust editor)"),
+        ("obsidian search: regex", r"/note \d{4}5/"),
+        ("obsidian search: [property]", "[aliases:N1234]"),
+    ] {
+        let query = search::Query::parse(q, false).unwrap();
+        let r = time(3, || query.search(&notes, search::Sort::NameAsc));
+        report(label, &r, &format!("{} hits", r.3.len()));
+    }
+    drop(notes);
+    drop(docs);
+    drop(texts);
+
     let note = vault.notes().into_iter().nth(1234).unwrap();
     let r = time(5, || {
         call(

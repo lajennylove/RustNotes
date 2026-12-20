@@ -151,3 +151,21 @@ fn not_frontmatter_unless_first_line() {
     let unclosed = parse("---\ntags: [x]\n");
     assert!(unclosed.frontmatter.is_none());
 }
+
+#[test]
+fn frontmatter_properties() {
+    let raw = "title: \"Hello, world\"\ntags: [a, b]\naliases:\n  - One\n  - 'Two'\nstatus: Draft\nempty:\nblank: \"\"\nnone: []\nnotes: |\n  line 1\n  line 2\n\"quoted key\": 5\nnested:\n  a: 1\n";
+    let props = ofm::properties(raw);
+    let get = |k: &str| props.iter().find(|p| p.key == k).unwrap();
+    assert_eq!(get("title").values, ["Hello, world"]);
+    assert_eq!(get("tags").values, ["a", "b"]);
+    assert_eq!(get("aliases").values, ["One", "Two"]);
+    assert_eq!(get("status").values, ["Draft"]);
+    assert!(get("empty").null && get("empty").values.is_empty());
+    assert!(!get("blank").null && get("blank").values == [""]);
+    assert!(!get("none").null && get("none").values.is_empty());
+    assert_eq!(get("notes").values, ["line 1\nline 2"]);
+    assert_eq!(get("quoted key").values, ["5"]);
+    assert_eq!(get("nested").values, ["a: 1"]);
+    assert_eq!(props.len(), 10);
+}

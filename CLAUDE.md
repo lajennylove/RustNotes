@@ -8,7 +8,7 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - **Byte-exact saves.** Never reformat what the user didn't edit: keep line endings, frontmatter order and quoting.
 - **External writers exist** (obsidian-mcp, git, Obsidian itself). Check the SHA-256 etag before every write (`vault::Vault::write` with `if_match`).
 - Leave `.obsidian/`, `.obsidian-mcp/`, `.git/` and `.trash/` alone (`vault::RESERVED_DIRS`).
-- Core crates (`vault`, `ofm`, and future `index`, `search`, `mcp`, `app_core`) must not depend on GPUI, so mobile stays possible.
+- Core crates (`vault`, `ofm`, `resolve`, `index`, `live`, `search`, `mcp`, and future `app_core`) must not depend on GPUI, so mobile stays possible.
 - Compatibility comes from public sources: Obsidian Help docs, the JSON Canvas spec, the MIT `obsidian-api` typings, and real vault files. Do not copy code from Obsidian or from Zed's GPL/AGPL crates. Use only MIT, Apache or BSD dependencies.
 
 ## Layout
@@ -16,9 +16,10 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - `crates/ofm` — Obsidian-Flavored Markdown scanner: frontmatter, wikilinks, embeds, Markdown links, tags, headings, block ids.
 - `crates/resolve` — link resolution (strict obsidian-mcp rules + best-candidate display rules) and link rewriting on move/delete.
 - `crates/index` — in-memory index built in parallel (rayon): backlinks, unresolved links, tags; incremental `update`/`remove`. Warm-start cache of parsed notes in the OS cache folder (`index::cache`, hand-rolled binary format); bump `ofm::VERSION` whenever parser output changes.
+- `crates/search` — Obsidian search-query syntax (Help page "Search"): parser + parallel evaluator over note texts (substring/regex, `tag:`, `line:`/`block:`/`section:`/`task:`, `[property:value]`). Highlights are computed per shown hit (`Query::highlights`). Regexes use Rust `regex` syntax (no look-around).
 - `crates/live` — live view of a vault: watched file list (notify; full rescans every 30 s on network paths or when the watcher fails) and lazily cached note texts. Reads only; writers must still check the on-disk etag.
 - `crates/mcp` — built-in MCP server (stdio JSON-RPC) with obsidian-mcp@2's 12 `obsidian_*` tools. `src/tools.json` is obsidian-mcp's exact schema (MIT, see `NOTICE.md`). The only code that writes to `.obsidian-mcp/`: `trash/`, the `locks/write` lock shared with obsidian-mcp, and the `transactions/` journal (`src/txn.rs`; same manifest format, so either tool can list, recover or undo the other's changes).
-- `crates/cli` — `rustnotes index <vault>`, `rustnotes mcp --vault id=/abs/path [--http host:port]` (rolls back interrupted transactions at startup) and `rustnotes recovery list|restore`.
+- `crates/cli` — `rustnotes index <vault>`, `rustnotes search [--match-case] <vault> <query>`, `rustnotes mcp --vault id=/abs/path [--http host:port]` (rolls back interrupted transactions at startup) and `rustnotes recovery list|restore`.
 - `crates/devtools` — `gen-vault <dir> [notes]` (deterministic synthetic vault), `bench <vault> [--runs N] [--json FILE]` and `bench-compare`.
 - `tests/fixtures/vaults/` — sample vaults used by tests.
 
