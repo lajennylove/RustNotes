@@ -115,6 +115,8 @@ struct Inner {
     root: PathBuf,
     options: Options,
     files: RwLock<BTreeMap<Key, FileState>>,
+    /// Every visible folder (empty ones included).
+    dirs: RwLock<std::collections::BTreeSet<Key>>,
     /// Every Markdown note, sorted; rebuilt lazily after any change.
     notes: Mutex<Option<Arc<[FileRef]>>>,
     /// Bumped whenever the file list (or a file's size or time) changes.
@@ -162,8 +164,20 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Lists every visible file under `dir` with its size and modification time.
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64, Option<SystemTime>)>) {
+/// The folders above `rel`, outermost first.
+fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
+    rel.match_indices('/').map(move |(i, _)| &rel[..i])
+}
+
+/// What a walk found: files with size and modification time, and folders.
+#[derive(Default)]
+struct Found {
+    files: Vec<(String, u64, Option<SystemTime>)>,
+    dirs: Vec<String>,
+}
+
+/// Lists every visible file and folder under `dir`.
+fn walk(root: &Path, dir: &Path, out: &mut Found) {
     let Ok(items) = std::fs::read_dir(dir) else {
         return;
     };
@@ -177,11 +191,14 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64, Option<SystemTime>)
         }
         let path = item.path();
         if ft.is_dir() {
+            if let Some(rel) = relative(root, &path) {
+                out.dirs.push(rel);
+            }
             walk(root, &path, out);
         } else if ft.is_file() {
             // On Windows this comes from the directory listing itself: no extra I/O.
             if let (Ok(meta), Some(rel)) = (item.metadata(), relative(root, &path)) {
-                out.push((rel, meta.len(), meta.modified().ok()));
+                out.files.push((rel, meta.len(), meta.modified().ok()));
             }
         }
     }
@@ -189,11 +206,12 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64, Option<SystemTime>)
 
 impl Inner {
     fn rescan(&self) {
-        let mut found = Vec::new();
+        let mut found = Found::default();
         walk(&self.root, &self.root, &mut found);
+        *self.dirs.write().unwrap() = found.dirs.iter().map(|d| key(d)).collect();
         let mut files = self.files.write().unwrap();
         let mut next = BTreeMap::new();
-        for (rel, len, mtime) in found {
+        for (rel, len, mtime) in found.files {
             let k = key(&rel);
             let state = match files.remove(&k) {
                 Some(old) if old.same_as(len, mtime) => old,
@@ -237,6 +255,7 @@ impl Inner {
         let prefix = format!("{rel}/");
         match std::fs::symlink_metadata(&abs) {
             Ok(meta) if meta.is_file() => {
+                self.add_dirs(crate::ancestors(rel));
                 let (len, mtime) = (meta.len(), meta.modified().ok());
                 let mut files = self.files.write().unwrap();
                 let k = key(rel);
@@ -245,19 +264,39 @@ impl Inner {
                 }
             }
             Ok(meta) if meta.is_dir() => {
-                let mut found = Vec::new();
+                let mut found = Found::default();
                 walk(&self.root, &abs, &mut found);
+                {
+                    let mut dirs = self.dirs.write().unwrap();
+                    dirs.retain(|(_, r)| !r.starts_with(&prefix));
+                    dirs.extend(found.dirs.iter().map(|d| key(d)));
+                }
+                self.add_dirs(crate::ancestors(rel).chain([rel]));
                 let mut files = self.files.write().unwrap();
                 files.retain(|(_, r), _| !r.starts_with(&prefix));
-                for (r, len, mtime) in found {
+                for (r, len, mtime) in found.files {
                     files.insert(key(&r), FileState::new(len, mtime));
                 }
             }
             // Gone (or became a symlink): drop it and anything below it.
             _ => {
+                {
+                    let mut dirs = self.dirs.write().unwrap();
+                    dirs.remove(&key(rel));
+                    dirs.retain(|(_, r)| !r.starts_with(&prefix));
+                }
                 let mut files = self.files.write().unwrap();
                 files.remove(&key(rel));
                 files.retain(|(_, r), _| !r.starts_with(&prefix));
+            }
+        }
+    }
+
+    fn add_dirs<'a>(&self, dirs: impl Iterator<Item = &'a str>) {
+        let mut set = self.dirs.write().unwrap();
+        for d in dirs {
+            if !set.contains(&key(d)) {
+                set.insert(key(d));
             }
         }
     }
@@ -297,6 +336,7 @@ impl LiveVault {
             root,
             options,
             files: RwLock::new(BTreeMap::new()),
+            dirs: RwLock::default(),
             notes: Mutex::new(None),
             generation: Default::default(),
             ready: Mutex::new(false),
@@ -342,6 +382,18 @@ impl LiveVault {
 
     pub fn root(&self) -> &Path {
         &self.inner.root
+    }
+
+    /// Every visible folder, empty ones included, sorted like [`LiveVault::files`].
+    pub fn folders(&self) -> Vec<String> {
+        self.inner.wait_ready();
+        self.inner
+            .dirs
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(_, r)| r.clone())
+            .collect()
     }
 
     /// `false` while a background first scan is still running.
@@ -567,6 +619,29 @@ mod tests {
         assert!(live.is_ready());
         assert_eq!(notes.len(), 202, "200 + A.md + Sub/b.md");
         assert_eq!(live.files().len(), 203, "and Sub/pic.png");
+    }
+
+    #[test]
+    fn folders_include_empty_ones_and_follow_changes() {
+        let (_d, root) = vault();
+        std::fs::create_dir_all(root.join("Empty/Deeper")).unwrap();
+        let live = LiveVault::open(
+            &root,
+            Options {
+                watch: false,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(live.folders(), ["Empty", "Empty/Deeper", "Sub"]);
+        std::fs::create_dir(root.join("New")).unwrap();
+        std::fs::remove_dir_all(root.join("Empty")).unwrap();
+        live.refresh_paths(&["New", "Empty"]);
+        assert_eq!(live.folders(), ["New", "Sub"]);
+        std::fs::create_dir_all(root.join("A/B")).unwrap();
+        std::fs::write(root.join("A/B/n.md"), "x").unwrap();
+        live.refresh_paths(&["A/B/n.md"]);
+        assert_eq!(live.folders(), ["A", "A/B", "New", "Sub"]);
     }
 
     #[test]

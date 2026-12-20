@@ -121,8 +121,6 @@ pub struct Shell {
     tree: FileTree,
     rows: Vec<Row>,
     expanded: HashSet<String>,
-    /// Folders created here that hold no file yet.
-    extra_dirs: Vec<String>,
     seen_generation: u64,
     tree_scroll: UniformListScrollHandle,
     side: Side,
@@ -262,7 +260,6 @@ impl Shell {
             tree: FileTree::build([], []),
             rows: Vec::new(),
             expanded: HashSet::new(),
-            extra_dirs: Vec::new(),
             seen_generation: 0,
             tree_scroll: UniformListScrollHandle::new(),
             side: Side::Files,

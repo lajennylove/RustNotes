@@ -36,11 +36,10 @@ impl Shell {
     pub(super) fn rebuild_tree(&mut self) {
         self.seen_generation = self.live.generation();
         let files = self.live.files();
-        self.extra_dirs
-            .retain(|d| !files.iter().any(|f| f.rel.starts_with(&format!("{d}/"))));
+        let folders = self.live.folders();
         self.tree = FileTree::build(
             files.iter().map(|f| f.rel.as_str()),
-            self.extra_dirs.iter().map(String::as_str),
+            folders.iter().map(String::as_str),
         );
         self.notes = self.live.markdown_under("");
         self.refresh_rows();
@@ -54,15 +53,15 @@ impl Shell {
         }
         let generation = self.live.generation();
         let live = self.live.clone();
-        let extra = self.extra_dirs.clone();
         self.tree_task = Some(cx.spawn(async move |this, cx| {
             let (tree, notes) = cx
                 .background_executor()
                 .spawn(async move {
                     let files = live.files();
+                    let folders = live.folders();
                     let tree = FileTree::build(
                         files.iter().map(|f| f.rel.as_str()),
-                        extra.iter().map(String::as_str),
+                        folders.iter().map(String::as_str),
                     );
                     (tree, live.markdown_under(""))
                 })
@@ -344,9 +343,6 @@ impl Shell {
                         }
                     })
                     .collect();
-                self.extra_dirs
-                    .retain(|d| d != from && !d.starts_with(&prefix));
-                self.extra_dirs.push(to.clone());
                 // Open notes elsewhere whose links changed were saved first,
                 // so they are clean and reload on the next poll.
                 self.rebuild_tree();
@@ -384,8 +380,6 @@ impl Shell {
                     self.docs.remove(&p);
                 }
                 let prefix = format!("{path}/");
-                self.extra_dirs
-                    .retain(|d| d != path && !d.starts_with(&prefix));
                 self.expanded
                     .retain(|d| d != path && !d.starts_with(&prefix));
                 self.rebuild_tree();
@@ -424,7 +418,7 @@ impl Shell {
         let path = join(parent, name);
         match self.tool("obsidian_create_directory", json!({ "path": path })) {
             Ok(_) => {
-                self.extra_dirs.push(path.clone());
+                self.live.refresh_paths(&[&path]);
                 self.rebuild_tree();
                 self.reveal(&path);
                 self.expanded.insert(path);
@@ -491,17 +485,7 @@ impl Shell {
     /// Folder choices for "Move file to…", best match first.
     pub(super) fn folder_picks(&self, from: &str, query: &str) -> Vec<(gpui::SharedString, Pick)> {
         let mut folders: Vec<String> = vec![String::new()];
-        let mut seen = std::collections::HashSet::new();
-        for f in self.live.files() {
-            for a in tree::ancestors(&f.rel) {
-                if seen.insert(a.to_string()) {
-                    folders.push(a.to_string());
-                }
-            }
-        }
-        folders.extend(self.extra_dirs.iter().cloned());
-        folders.sort_by_key(|f| f.to_lowercase());
-        folders.dedup();
+        folders.extend(self.live.folders());
         let current = parent(from);
         folders.retain(|f| f != current);
         let label = |f: &str| {
