@@ -4,11 +4,13 @@
 //! the same journal, lock and link rewriting as `rustnotes mcp` and
 //! obsidian-mcp (and can be undone with `rustnotes recovery`).
 
+use super::drag::{DragGhost, DraggedPath};
 use super::{Overlay, Pick, Shell};
 use app_core::document::SaveOutcome;
 use app_core::tree::{self, FileTree};
 use gpui::{
-    Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px, uniform_list,
+    ClickEvent, Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px,
+    uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use serde_json::{Value, json};
@@ -20,11 +22,11 @@ pub(super) fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
 
-fn parent(path: &str) -> &str {
+pub(super) fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub(super) fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_string()
     } else {
@@ -537,6 +539,18 @@ impl Shell {
                         let path = row.path.clone();
                         let menu_path = row.path.clone();
                         let is_dir = row.is_dir;
+                        let dragged = DraggedPath {
+                            path: row.path.clone(),
+                            is_dir,
+                            name: row.name.clone().into(),
+                        };
+                        // Dropping on a folder moves into it; on a file, next to it.
+                        let target = if is_dir {
+                            row.path.clone()
+                        } else {
+                            parent(&row.path).to_string()
+                        };
+                        let drop_color = theme.drop_target;
                         div()
                             .id(i)
                             .pl(px(10. + row.depth as f32 * 14.))
@@ -550,23 +564,28 @@ impl Shell {
                             })
                             .hover(|d| d.bg(theme.secondary_hover))
                             .child(format!("{arrow}{}", row.name))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                    if is_dir {
-                                        this.toggle_folder(&path, cx);
-                                    } else if is_note(&path) {
-                                        let new_tab = e.modifiers.control || e.modifiers.platform;
-                                        this.open(&path, new_tab, window, cx);
-                                    } else {
-                                        this.status = Some(
-                                            format!("{path} cannot be opened in RustNotes yet.")
-                                                .into(),
-                                        );
-                                        cx.notify();
-                                    }
-                                }),
-                            )
+                            .on_drag(dragged, |d: &DraggedPath, _, _, cx| {
+                                cx.new(|_| DragGhost(d.name.clone()))
+                            })
+                            .drag_over::<DraggedPath>(move |style, _, _, _| style.bg(drop_color))
+                            .on_drop(cx.listener(move |this, d: &DraggedPath, window, cx| {
+                                this.drop_path(d, &target, window, cx);
+                            }))
+                            // On click (not press), so that dragging does not open the note.
+                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                if is_dir {
+                                    this.toggle_folder(&path, cx);
+                                } else if is_note(&path) {
+                                    let m = e.modifiers();
+                                    let new_tab = m.control || m.platform;
+                                    this.open(&path, new_tab, window, cx);
+                                } else {
+                                    this.status = Some(
+                                        format!("{path} cannot be opened in RustNotes yet.").into(),
+                                    );
+                                    cx.notify();
+                                }
+                            }))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -586,6 +605,25 @@ impl Shell {
         )
         .track_scroll(&self.tree_scroll)
         .flex_1()
+    }
+
+    /// The tree, plus the space below it as a drop target for the vault root.
+    pub(super) fn render_files_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("files-area")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .drag_over::<DraggedPath>({
+                let c = theme.drop_target;
+                move |style, _, _, _| style.bg(c)
+            })
+            .on_drop(cx.listener(|this, d: &DraggedPath, window, cx| {
+                this.drop_path(d, "", window, cx);
+            }))
+            .child(self.render_files(cx))
     }
 }
 

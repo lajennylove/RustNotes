@@ -1,6 +1,7 @@
 //! The main window: file explorer, search pane, panes with tabs, editors,
 //! quick switcher, command palette and status bar.
 
+mod drag;
 mod files;
 mod nav;
 mod search;
@@ -933,7 +934,7 @@ impl Shell {
                 )
             });
         let body = match self.side {
-            Side::Files => self.render_files(cx).into_any_element(),
+            Side::Files => self.render_files_area(cx).into_any_element(),
             Side::Search => self.render_search(cx).into_any_element(),
         };
         let theme = cx.theme();
@@ -966,8 +967,23 @@ impl Shell {
                 .map(file_name)
                 .unwrap_or("New tab")
                 .to_string();
+            let dragged = drag::DraggedTab {
+                pane: index,
+                tab: t,
+                title: title.clone().into(),
+            };
             div()
                 .id(("tab", index * 10_000 + t))
+                .on_drag(dragged, |d: &drag::DraggedTab, _, _, cx| {
+                    cx.new(|_| drag::DragGhost(d.title.clone()))
+                })
+                .drag_over::<drag::DraggedTab>({
+                    let c = theme.drop_target;
+                    move |style, _, _, _| style.bg(c)
+                })
+                .on_drop(cx.listener(move |this, d: &drag::DraggedTab, window, cx| {
+                    this.drop_tab(d, index, t, window, cx);
+                }))
                 .px_3()
                 .py_1()
                 .text_sm()
@@ -1061,7 +1077,21 @@ impl Shell {
                     .bg(theme.tab_bar)
                     .border_b_1()
                     .border_color(if focused { theme.ring } else { theme.border })
-                    .children(tabs),
+                    .children(tabs)
+                    // The empty end of the bar: drop a tab there to put it last.
+                    .child(
+                        div()
+                            .id(("tab-bar-end", index))
+                            .flex_1()
+                            .min_h(px(28.))
+                            .drag_over::<drag::DraggedTab>({
+                                let c = theme.drop_target;
+                                move |style, _, _, _| style.bg(c)
+                            })
+                            .on_drop(cx.listener(move |this, d: &drag::DraggedTab, window, cx| {
+                                this.drop_tab(d, index, usize::MAX, window, cx);
+                            })),
+                    ),
             )
             .child(body)
             .on_mouse_down(

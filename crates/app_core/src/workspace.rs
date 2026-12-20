@@ -154,6 +154,47 @@ impl Workspace {
         }
     }
 
+    /// Moves a tab (dragged) to position `to_index` of pane `to_pane`, which
+    /// may be the same pane. The moved tab becomes active there; a pane left
+    /// empty is closed.
+    pub fn move_tab(&mut self, from_pane: usize, from_tab: usize, to_pane: usize, to_index: usize) {
+        if from_pane >= self.panes.len()
+            || to_pane >= self.panes.len()
+            || from_tab >= self.panes[from_pane].tabs.len()
+        {
+            return;
+        }
+        let tab = self.panes[from_pane].tabs.remove(from_tab);
+        if from_pane == to_pane {
+            let pane = &mut self.panes[to_pane];
+            let at = if to_index > from_tab {
+                to_index - 1
+            } else {
+                to_index
+            }
+            .min(pane.tabs.len());
+            pane.tabs.insert(at, tab);
+            pane.active = at;
+            self.active_pane = to_pane;
+            return;
+        }
+        let target = &mut self.panes[to_pane];
+        let at = to_index.min(target.tabs.len());
+        target.tabs.insert(at, tab);
+        target.active = at;
+        let mut to_pane = to_pane;
+        let source = &mut self.panes[from_pane];
+        if source.tabs.is_empty() {
+            self.panes.remove(from_pane);
+            if from_pane < to_pane {
+                to_pane -= 1;
+            }
+        } else if from_tab < source.active || source.active >= source.tabs.len() {
+            source.active = source.active.saturating_sub(1);
+        }
+        self.active_pane = to_pane;
+    }
+
     /// Paths and pins of every tab, for [`Workspace::restore`] (history is
     /// not kept).
     pub fn snapshot(&self) -> serde_json::Value {
@@ -382,6 +423,44 @@ mod tests {
         w.close_tab(0, 0);
         assert_eq!(w.panes[0].tabs.len(), 1);
         assert_eq!(w.active_path(), None);
+    }
+
+    #[test]
+    fn dragged_tabs_move_within_and_between_panes() {
+        let paths = |w: &Workspace, p: usize| -> Vec<String> {
+            w.panes[p]
+                .tabs
+                .iter()
+                .map(|t| t.path.clone().unwrap_or_default())
+                .collect()
+        };
+        let mut w = Workspace::default();
+        w.open("A.md");
+        w.open_in_new_tab("B.md");
+        w.open_in_new_tab("C.md");
+        // Drag A after C (drop on the slot past the end).
+        w.move_tab(0, 0, 0, 3);
+        assert_eq!(paths(&w, 0), ["B.md", "C.md", "A.md"]);
+        assert_eq!(w.active_path(), Some("A.md"));
+        // Drag A before B.
+        w.move_tab(0, 2, 0, 0);
+        assert_eq!(paths(&w, 0), ["A.md", "B.md", "C.md"]);
+        // Into another pane.
+        w.split_right();
+        w.open("D.md");
+        w.move_tab(0, 1, 1, 0);
+        assert_eq!(paths(&w, 0), ["A.md", "C.md"]);
+        assert_eq!(paths(&w, 1), ["B.md", "D.md"]);
+        assert_eq!((w.active_pane, w.active_path()), (1, Some("B.md")));
+        // Emptying the first pane closes it.
+        w.move_tab(0, 0, 1, 9);
+        w.move_tab(0, 0, 1, 9);
+        assert_eq!(w.panes.len(), 1);
+        assert_eq!(paths(&w, 0), ["B.md", "D.md", "A.md", "C.md"]);
+        assert_eq!(w.active_path(), Some("C.md"));
+        // Out-of-range moves are ignored.
+        w.move_tab(3, 0, 0, 0);
+        assert_eq!(w.panes[0].tabs.len(), 4);
     }
 
     #[test]
