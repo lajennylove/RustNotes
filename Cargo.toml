@@ -13,6 +13,7 @@ vault = { path = "crates/vault" }
 ofm = { path = "crates/ofm" }
 resolve = { path = "crates/resolve" }
 search = { path = "crates/search" }
+app_core = { path = "crates/app_core" }
 index = { path = "crates/index" }
 live = { path = "crates/live" }
 mcp = { path = "crates/mcp" }

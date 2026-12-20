@@ -1,0 +1,100 @@
+//! Built-in commands, with Obsidian's command ids so `.obsidian/hotkeys.json`
+//! customisations apply unchanged.
+
+use crate::hotkeys::Hotkey;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    /// Obsidian's id (the key used in `hotkeys.json`).
+    pub id: &'static str,
+    /// Name shown in the command palette.
+    pub name: &'static str,
+    /// Default hotkeys as `(modifiers, key)`; `Mod` is Ctrl, or Cmd on macOS.
+    pub default_keys: &'static [(&'static [&'static str], &'static str)],
+}
+
+impl Command {
+    pub fn default_hotkeys(&self) -> Vec<Hotkey> {
+        self.default_keys
+            .iter()
+            .map(|(mods, key)| Hotkey::new(mods, key))
+            .collect()
+    }
+}
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        id: "switcher:open",
+        name: "Quick switcher: Open quick switcher",
+        default_keys: &[(&["Mod"], "O")],
+    },
+    Command {
+        id: "command-palette:open",
+        name: "Command palette: Open command palette",
+        default_keys: &[(&["Mod"], "P")],
+    },
+    Command {
+        id: "editor:save-file",
+        name: "Save current file",
+        default_keys: &[(&["Mod"], "S")],
+    },
+    Command {
+        id: "file-explorer:new-file",
+        name: "Create new note",
+        default_keys: &[(&["Mod"], "N")],
+    },
+    Command {
+        id: "workspace:new-tab",
+        name: "New tab",
+        default_keys: &[(&["Mod"], "T")],
+    },
+    Command {
+        id: "workspace:close",
+        name: "Close current tab",
+        default_keys: &[(&["Mod"], "W")],
+    },
+    Command {
+        id: "workspace:next-tab",
+        name: "Go to next tab",
+        default_keys: &[(&["Ctrl"], "Tab")],
+    },
+    Command {
+        id: "workspace:previous-tab",
+        name: "Go to previous tab",
+        default_keys: &[(&["Ctrl", "Shift"], "Tab")],
+    },
+    Command {
+        id: "workspace:toggle-pin",
+        name: "Toggle pin",
+        default_keys: &[],
+    },
+    Command {
+        id: "workspace:split-vertical",
+        name: "Split right",
+        default_keys: &[],
+    },
+    Command {
+        id: "app:go-back",
+        name: "Navigate back",
+        default_keys: &[(&["Mod", "Alt"], "ArrowLeft")],
+    },
+    Command {
+        id: "app:go-forward",
+        name: "Navigate forward",
+        default_keys: &[(&["Mod", "Alt"], "ArrowRight")],
+    },
+    Command {
+        id: "app:toggle-left-sidebar",
+        name: "Toggle left sidebar",
+        default_keys: &[],
+    },
+    Command {
+        id: "global-search:open",
+        name: "Search: Search in all files",
+        default_keys: &[(&["Mod", "Shift"], "F")],
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.id == id)
+}

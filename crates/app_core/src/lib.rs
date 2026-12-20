@@ -1,0 +1,8 @@
+//! UI-agnostic application logic for RustNotes. No GPUI here: the desktop app
+//! (`app`) and future mobile shells drive these types.
+
+pub mod commands;
+pub mod document;
+pub mod fuzzy;
+pub mod hotkeys;
+pub mod workspace;

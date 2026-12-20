@@ -1,0 +1,27 @@
+[package]
+name = "app"
+description = "RustNotes desktop app (GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rustnotes-app"
+path = "src/main.rs"
+
+[dependencies]
+app_core.workspace = true
+gpui = "=0.3.0"
+gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
+live.workspace = true
+vault.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = "=0.3.0"
+
+[lints]
+workspace = true

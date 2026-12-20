@@ -1,0 +1,324 @@
+//! Panes, tabs and navigation history.
+//!
+//! Like Obsidian: opening a note replaces the active tab (unless it is
+//! pinned); "open in new tab" adds one; each tab remembers its back/forward
+//! history. Panes are side by side (split right).
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tab {
+    /// The note shown, or `None` for an empty "new tab".
+    pub path: Option<String>,
+    pub pinned: bool,
+    back: Vec<String>,
+    forward: Vec<String>,
+}
+
+impl Tab {
+    fn navigate(&mut self, path: &str) {
+        if self.path.as_deref() == Some(path) {
+            return;
+        }
+        if let Some(old) = self.path.replace(path.to_string()) {
+            self.back.push(old);
+        }
+        self.forward.clear();
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pane {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+impl Pane {
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    pub panes: Vec<Pane>,
+    pub active_pane: usize,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Workspace {
+            panes: vec![Pane {
+                tabs: vec![Tab::default()],
+                active: 0,
+            }],
+            active_pane: 0,
+        }
+    }
+}
+
+impl Workspace {
+    pub fn pane(&self) -> &Pane {
+        &self.panes[self.active_pane]
+    }
+
+    fn pane_mut(&mut self) -> &mut Pane {
+        &mut self.panes[self.active_pane]
+    }
+
+    /// The note in the active tab of the active pane.
+    pub fn active_path(&self) -> Option<&str> {
+        self.pane().active_tab()?.path.as_deref()
+    }
+
+    /// Opens `path` in the active tab, or in a new tab if that one is pinned.
+    pub fn open(&mut self, path: &str) {
+        let pane = self.pane_mut();
+        if pane.tabs.is_empty() {
+            pane.tabs.push(Tab::default());
+            pane.active = 0;
+        }
+        if pane.tabs[pane.active].pinned {
+            return self.open_in_new_tab(path);
+        }
+        let active = pane.active;
+        pane.tabs[active].navigate(path);
+    }
+
+    /// Opens `path` in a new tab after the active one (or focuses the tab
+    /// already showing it in this pane).
+    pub fn open_in_new_tab(&mut self, path: &str) {
+        let pane = self.pane_mut();
+        if let Some(i) = pane
+            .tabs
+            .iter()
+            .position(|t| t.path.as_deref() == Some(path))
+        {
+            pane.active = i;
+            return;
+        }
+        let at = (pane.active + 1).min(pane.tabs.len());
+        pane.tabs.insert(
+            at,
+            Tab {
+                path: Some(path.to_string()),
+                ..Tab::default()
+            },
+        );
+        pane.active = at;
+    }
+
+    pub fn new_tab(&mut self) {
+        let pane = self.pane_mut();
+        let at = (pane.active + 1).min(pane.tabs.len());
+        pane.tabs.insert(at, Tab::default());
+        pane.active = at;
+    }
+
+    /// Closes the active tab; an emptied pane closes too (the last pane keeps
+    /// one empty tab).
+    pub fn close_active_tab(&mut self) {
+        let pane_index = self.active_pane;
+        let pane = self.pane_mut();
+        if pane.tabs.is_empty() {
+            return;
+        }
+        pane.tabs.remove(pane.active);
+        if pane.active >= pane.tabs.len() {
+            pane.active = pane.tabs.len().saturating_sub(1);
+        }
+        if !pane.tabs.is_empty() {
+            return;
+        }
+        if self.panes.len() > 1 {
+            self.panes.remove(pane_index);
+            self.active_pane = pane_index.min(self.panes.len() - 1);
+        } else {
+            self.panes[0].tabs.push(Tab::default());
+        }
+    }
+
+    pub fn select_tab(&mut self, pane: usize, tab: usize) {
+        if let Some(p) = self.panes.get_mut(pane) {
+            if tab < p.tabs.len() {
+                p.active = tab;
+                self.active_pane = pane;
+            }
+        }
+    }
+
+    pub fn next_tab(&mut self) {
+        let pane = self.pane_mut();
+        if !pane.tabs.is_empty() {
+            pane.active = (pane.active + 1) % pane.tabs.len();
+        }
+    }
+
+    pub fn previous_tab(&mut self) {
+        let pane = self.pane_mut();
+        if !pane.tabs.is_empty() {
+            pane.active = (pane.active + pane.tabs.len() - 1) % pane.tabs.len();
+        }
+    }
+
+    pub fn toggle_pin(&mut self) {
+        let pane = self.pane_mut();
+        if let Some(t) = pane.tabs.get_mut(pane.active) {
+            t.pinned = !t.pinned;
+        }
+    }
+
+    /// Splits right: a new pane showing the active note.
+    pub fn split_right(&mut self) {
+        let tab = Tab {
+            path: self.active_path().map(str::to_string),
+            ..Tab::default()
+        };
+        self.panes.insert(
+            self.active_pane + 1,
+            Pane {
+                tabs: vec![tab],
+                active: 0,
+            },
+        );
+        self.active_pane += 1;
+    }
+
+    pub fn focus_pane(&mut self, pane: usize) {
+        if pane < self.panes.len() {
+            self.active_pane = pane;
+        }
+    }
+
+    pub fn go_back(&mut self) {
+        let pane = self.pane_mut();
+        if let Some(tab) = pane.tabs.get_mut(pane.active) {
+            if let Some(prev) = tab.back.pop() {
+                if let Some(cur) = tab.path.replace(prev) {
+                    tab.forward.push(cur);
+                }
+            }
+        }
+    }
+
+    pub fn go_forward(&mut self) {
+        let pane = self.pane_mut();
+        if let Some(tab) = pane.tabs.get_mut(pane.active) {
+            if let Some(next) = tab.forward.pop() {
+                if let Some(cur) = tab.path.replace(next) {
+                    tab.back.push(cur);
+                }
+            }
+        }
+    }
+
+    /// A note was renamed or moved: every tab and history entry follows.
+    pub fn rename(&mut self, old: &str, new: &str) {
+        for tab in self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut()) {
+            for p in tab
+                .path
+                .iter_mut()
+                .chain(tab.back.iter_mut())
+                .chain(tab.forward.iter_mut())
+            {
+                if p == old {
+                    *p = new.to_string();
+                }
+            }
+        }
+    }
+
+    /// A note was deleted: tabs showing it go back in history or become
+    /// empty, and it leaves every history.
+    pub fn remove(&mut self, path: &str) {
+        for tab in self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut()) {
+            tab.back.retain(|p| p != path);
+            tab.forward.retain(|p| p != path);
+            if tab.path.as_deref() == Some(path) {
+                tab.path = tab.back.pop();
+            }
+        }
+    }
+
+    /// Every note shown in some tab (each once).
+    pub fn open_paths(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for p in self
+            .panes
+            .iter()
+            .flat_map(|p| &p.tabs)
+            .filter_map(|t| t.path.as_deref())
+        {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_replaces_active_tab_with_history() {
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.open("b.md");
+        assert_eq!(w.active_path(), Some("b.md"));
+        assert_eq!(w.pane().tabs.len(), 1);
+        w.go_back();
+        assert_eq!(w.active_path(), Some("a.md"));
+        w.go_forward();
+        assert_eq!(w.active_path(), Some("b.md"));
+        w.go_back();
+        w.open("c.md"); // a new navigation clears forward history
+        w.go_forward();
+        assert_eq!(w.active_path(), Some("c.md"));
+    }
+
+    #[test]
+    fn tabs_pins_and_closing() {
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.toggle_pin();
+        w.open("b.md"); // pinned tab: opens a new one
+        assert_eq!(w.pane().tabs.len(), 2);
+        w.open_in_new_tab("a.md"); // already open: focus it
+        assert_eq!((w.pane().tabs.len(), w.active_path()), (2, Some("a.md")));
+        w.next_tab();
+        assert_eq!(w.active_path(), Some("b.md"));
+        w.previous_tab();
+        w.close_active_tab();
+        assert_eq!(w.active_path(), Some("b.md"));
+        w.close_active_tab();
+        assert_eq!((w.pane().tabs.len(), w.active_path()), (1, None));
+    }
+
+    #[test]
+    fn splits_rename_and_remove() {
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.open("b.md");
+        w.split_right();
+        assert_eq!(
+            (w.panes.len(), w.active_pane, w.active_path()),
+            (2, 1, Some("b.md"))
+        );
+        w.open("c.md");
+        assert_eq!(w.open_paths(), ["b.md", "c.md"]);
+        w.rename("b.md", "x/b.md");
+        assert_eq!(w.panes[0].tabs[0].path.as_deref(), Some("x/b.md"));
+        w.remove("x/b.md");
+        assert_eq!(w.panes[0].tabs[0].path.as_deref(), Some("a.md"));
+        w.close_active_tab(); // closes pane 1
+        assert_eq!((w.panes.len(), w.active_pane), (1, 0));
+    }
+}
