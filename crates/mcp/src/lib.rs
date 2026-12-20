@@ -108,6 +108,13 @@ impl Server {
         }
     }
 
+    /// Loads every note into memory, waiting until done.
+    pub fn warm(&self) {
+        for fs in self.vaults.values() {
+            fs.live.warm();
+        }
+    }
+
     /// Rolls back transactions that a crash left half-done (ours or
     /// obsidian-mcp's) and prunes old journal entries. Call once at startup.
     /// Returns `(vault id, rolled-back transaction ids or error)`.

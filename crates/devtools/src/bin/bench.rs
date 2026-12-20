@@ -1,11 +1,27 @@
-//! `bench <vault>`: times the index build and the MCP tools on a vault made by
-//! `gen-vault`. Each operation runs 5 times; min / median are reported.
+//! `bench <vault> [--runs N] [--json FILE]`: times the index build and the MCP
+//! tools on a vault made by `gen-vault`. Each operation runs several times
+//! (scaled by `--runs`, default 1); first / min / median are reported, and
+//! with `--json` written to FILE for `bench-compare`.
 //! Read-only apart from one note it creates and deletes.
 
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
+thread_local! {
+    static RESULTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static SCALE: RefCell<usize> = const { RefCell::new(1) };
+}
+
+/// Runs `f` `runs` times (times `--runs`). `runs == 1` marks a one-shot
+/// measurement (server start, warm-up) whose repeats would measure a no-op,
+/// so it is never scaled.
 fn time<T>(runs: usize, mut f: impl FnMut() -> T) -> (Duration, Duration, Duration, T) {
+    let runs = if runs == 1 {
+        1
+    } else {
+        runs * SCALE.with(|s| *s.borrow())
+    };
     let mut times = Vec::with_capacity(runs);
     let mut last = None;
     for _ in 0..runs {
@@ -26,11 +42,52 @@ fn report(
     extra: &str,
 ) {
     println!("{label:<32} first {first:>9.2?}  min {min:>9.2?}  median {median:>9.2?}  {extra}");
+    RESULTS.with(|r| {
+        r.borrow_mut().push(json!({
+            "name": label,
+            "first_ns": first.as_nanos() as u64,
+            "min_ns": min.as_nanos() as u64,
+            "median_ns": median.as_nanos() as u64,
+        }))
+    });
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: bench <vault>");
-    let abs = std::fs::canonicalize(&path).unwrap();
+    const USAGE: &str = "usage: bench <vault> [--runs N] [--json FILE]";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut path = None;
+    let mut json_out = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--runs" => {
+                i += 1;
+                let n: usize = args.get(i).and_then(|v| v.parse().ok()).expect(USAGE);
+                SCALE.with(|s| *s.borrow_mut() = n.max(1));
+            }
+            "--json" => {
+                i += 1;
+                json_out = Some(args.get(i).expect(USAGE).clone());
+            }
+            other if path.is_none() => path = Some(other.to_string()),
+            _ => panic!("{USAGE}"),
+        }
+        i += 1;
+    }
+    let path = path.expect(USAGE);
+    run(&path);
+    if let Some(file) = json_out {
+        let results = RESULTS.with(|r| r.borrow().clone());
+        let notes = vault::Vault::open(&path)
+            .map(|v| v.notes().len())
+            .unwrap_or(0);
+        let doc = json!({ "notes": notes, "results": results });
+        std::fs::write(&file, serde_json::to_string_pretty(&doc).unwrap()).expect("write --json");
+    }
+}
+
+fn run(path: &str) {
+    let abs = std::fs::canonicalize(path).unwrap();
     let vault = vault::Vault::open(&abs).unwrap();
 
     let r = time(3, || index::Index::build_with_stats(&vault));
@@ -64,13 +121,15 @@ fn main() {
     );
     let _ = std::fs::remove_file(&cache_file);
 
-    let start = Instant::now();
-    let server = mcp::Server::new(vec![("bench".into(), abs.clone())]).unwrap();
-    println!(
-        "{:<32} {:>15.2?}",
-        "server start (list + watch)",
-        start.elapsed()
-    );
+    let r = time(1, || {
+        mcp::Server::new(vec![("bench".into(), abs.clone())]).unwrap()
+    });
+    report("server start (list + watch)", &r, "");
+    let server = r.3;
+    // Load every note now, as `rustnotes mcp` does in the background, so the
+    // searches below measure the warm cache.
+    let r = time(1, || server.warm());
+    report("server warm-up (load notes)", &r, "");
     let call = |name: &str, args: Value| -> Value {
         let out = server.call_tool(name, &args);
         assert!(out.get("isError").is_none(), "{name} failed: {out}");

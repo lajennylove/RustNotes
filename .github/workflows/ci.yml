@@ -24,3 +24,16 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # Benchmarks the pull request against its base on the same runner and fails
+  # on a regression of more than 10% (and 1 ms). Results go to the job summary.
+  bench:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/bench-compare.sh ${{ github.event.pull_request.base.sha }} 20000

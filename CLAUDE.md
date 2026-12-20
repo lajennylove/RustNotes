@@ -19,7 +19,7 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - `crates/live` — live view of a vault: watched file list (notify; full rescans every 30 s on network paths or when the watcher fails) and lazily cached note texts. Reads only; writers must still check the on-disk etag.
 - `crates/mcp` — built-in MCP server (stdio JSON-RPC) with obsidian-mcp@2's 12 `obsidian_*` tools. `src/tools.json` is obsidian-mcp's exact schema (MIT, see `NOTICE.md`). The only code that writes to `.obsidian-mcp/`: `trash/`, the `locks/write` lock shared with obsidian-mcp, and the `transactions/` journal (`src/txn.rs`; same manifest format, so either tool can list, recover or undo the other's changes).
 - `crates/cli` — `rustnotes index <vault>`, `rustnotes mcp --vault id=/abs/path` (rolls back interrupted transactions at startup) and `rustnotes recovery list|restore`.
-- `crates/devtools` — `gen-vault <dir> [notes]` (deterministic synthetic vault) and `bench <vault>`.
+- `crates/devtools` — `gen-vault <dir> [notes]` (deterministic synthetic vault), `bench <vault> [--runs N] [--json FILE]` and `bench-compare`.
 - `tests/fixtures/vaults/` — sample vaults used by tests.
 
 ## MCP contract
@@ -34,3 +34,4 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - `cargo run -p rustnotes-cli -- index <path-to-vault>`
 - `cargo run -p rustnotes-cli -- mcp --vault notes=<absolute-path-to-vault>`
 - Benchmarks: `cargo build --release -p devtools`, then `target/release/gen-vault <scratch-dir> 50000` and `target/release/bench <scratch-dir>`. Never point either at a real vault.
+- Regression check: `scripts/bench-compare.sh <base-ref> [notes]` builds the base in a temporary worktree, runs both alternately on a generated vault and fails on > 10% (and > 1 ms) slowdowns. CI runs it on every pull request.

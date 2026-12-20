@@ -15,7 +15,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Files matched in parallel per batch; results are still returned in order,
-/// and a full page stops the search after the current batch.
+/// and a full page stops the search after the current batch. Batches start
+/// small and double, so a query that fills a page from the first few files
+/// does not build matches for thousands of files it will not return.
+const SEARCH_BATCH_FIRST: usize = 64;
 const SEARCH_BATCH: usize = 2048;
 
 /// Runs a transaction, then refreshes the changed paths in the live cache so the
@@ -670,8 +673,10 @@ fn search_vault(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
     let mut next = None;
 
     let mut batch_start = start_file;
+    let mut batch_size = SEARCH_BATCH_FIRST;
     'batches: while batch_start < files.len() {
-        let batch_end = (batch_start + SEARCH_BATCH).min(files.len());
+        let batch_end = (batch_start + batch_size).min(files.len());
+        batch_size = (batch_size * 2).min(SEARCH_BATCH);
         let found: Vec<Result<Vec<Value>, ToolFailure>> = files[batch_start..batch_end]
             .par_iter()
             .map(|f| file_matches(fs, f, &q, &mode, case_sensitive))
