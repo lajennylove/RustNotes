@@ -6,7 +6,7 @@ use super::Shell;
 use app_core::reading::{self, Reading, Target};
 use gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, Hsla, ImageSource, IntoElement,
-    ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px, rgb,
+    ListOffset, ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px, rgb,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{MarkdownExtensions, TaskToggleEvent, TextView, TextViewState};
@@ -59,6 +59,19 @@ fn image_resolver(root: PathBuf) -> impl Fn(&SharedUri) -> ImageSource + Send + 
         }
         _ => ImageSource::from(uri.to_string()),
     }
+}
+
+/// The index of the top-level Markdown block holding `offset`.
+fn top_block(markdown: &str, offset: usize) -> Option<usize> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_flow = true;
+    options.constructs.math_text = true;
+    let root = markdown::to_mdast(markdown, &options).ok()?;
+    let children = root.children()?;
+    let after = children
+        .iter()
+        .position(|node| node.position().is_some_and(|p| p.start.offset > offset));
+    after.unwrap_or(children.len()).checked_sub(1)
 }
 
 fn is_image(path: &str) -> bool {
@@ -120,16 +133,23 @@ impl Shell {
             .filter_map(|t| t.path.clone())
             .collect();
         for path in shown {
-            let Some(open) = self.docs.get(&path) else {
-                continue;
+            self.update_reading(&path, cx);
+            self.apply_reveal(&path, cx);
+        }
+    }
+
+    fn update_reading(&mut self, path: &str, cx: &mut Context<Self>) {
+        {
+            let Some(open) = self.docs.get(path) else {
+                return;
             };
             let text = open.doc.text();
             if open.reading.as_ref().is_some_and(|r| r.source == text) {
-                continue;
+                return;
             }
             let text = text.to_string();
-            let reading = Arc::new(self.render_reading(&path, &text));
-            let open = self.docs.get_mut(&path).expect("checked above");
+            let reading = Arc::new(self.render_reading(path, &text));
+            let open = self.docs.get_mut(path).expect("checked above");
             match &mut open.reading {
                 Some(cache) => {
                     cache
@@ -148,6 +168,62 @@ impl Shell {
                     });
                 }
             }
+        }
+    }
+
+    /// Scrolls the reading view to a heading or block a link pointed at
+    /// ([`Shell::jump_to`] leaves it in `OpenDoc::reveal`), once the view
+    /// has parsed its text.
+    fn apply_reveal(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(open) = self.docs.get_mut(path) else {
+            return;
+        };
+        let (Some((at, since)), Some(cache)) = (open.reveal, open.reading.as_ref()) else {
+            return;
+        };
+        let reading = cache.reading.clone();
+        let done = cache.view.update(cx, |view, cx| {
+            // A new view has no layout yet, so nothing maps until it is drawn.
+            if view.is_parsing() || view.list_state().item_count() == 0 {
+                return false;
+            }
+            let rendered = view.rendered_text();
+            let source = rendered.source();
+            if let Some(out) = reading.output_offset(at).filter(|&o| o < source.len()) {
+                // The whole line: markup such as `## ` renders no text.
+                let end = source[out..].find('\n').map_or(source.len(), |n| out + n);
+                let range = rendered.range_for_source(out..end.max(out + 1));
+                match range {
+                    // The view is a list with a row per top-level block: put
+                    // the target's row at the top, as Obsidian does.
+                    Some(range) => match top_block(source, out) {
+                        Some(ix) if ix < view.list_state().item_count() => {
+                            view.list_state().scroll_to(ListOffset {
+                                item_ix: ix,
+                                offset_in_item: px(0.),
+                            });
+                            cx.notify();
+                        }
+                        _ => {
+                            let _ = view.reveal_range(range.start..range.start, cx);
+                        }
+                    },
+                    None => return false,
+                }
+            }
+            true
+        });
+        if done || since.elapsed() > std::time::Duration::from_secs(1) {
+            open.reveal = None;
+        } else {
+            // Try again shortly: the view is still parsing a long note.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
         }
     }
 
@@ -189,6 +265,8 @@ impl Shell {
         let weak_tip = weak.clone();
         let tip_root = root.clone();
         TextView::new(&cache.view)
+            // Set on the element: it overrides the state's flag each frame.
+            .scrollable(true)
             .size_full()
             .p_6()
             .markdown_extensions(EXTENSIONS.clone())
@@ -326,5 +404,19 @@ impl Shell {
         open.last_edit = Some(Instant::now());
         open.editor.update(cx, |e, cx| e.set_value(new, window, cx));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_block;
+
+    #[test]
+    fn top_blocks_follow_the_source() {
+        let md = "# A\n\npara\n\n> [!note]\n> **T**\n>\n> body\n\n## Target\nx\n";
+        assert_eq!(top_block(md, 0), Some(0));
+        assert_eq!(top_block(md, md.find("para").unwrap()), Some(1));
+        assert_eq!(top_block(md, md.find("body").unwrap()), Some(2));
+        assert_eq!(top_block(md, md.find("## Target").unwrap()), Some(3));
     }
 }

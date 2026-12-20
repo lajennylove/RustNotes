@@ -108,7 +108,12 @@ impl Shell {
 
     /// Moves the cursor to a heading or `^block` of an open note.
     fn jump_to(&mut self, path: &str, subpath: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.docs.get(path) else {
+        let reading = self
+            .workspace
+            .pane()
+            .active_tab()
+            .is_some_and(|t| t.reading);
+        let Some(open) = self.docs.get_mut(path) else {
             return;
         };
         let text = open.doc.text();
@@ -118,6 +123,9 @@ impl Shell {
                 open.editor.update(cx, |e, cx| {
                     e.set_cursor_position(Position::new(line, col), window, cx)
                 });
+                if reading {
+                    open.reveal = Some((at, std::time::Instant::now()));
+                }
             }
             None => self.status = Some(format!("#{subpath} was not found in {path}.").into()),
         }

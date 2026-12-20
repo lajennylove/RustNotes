@@ -38,6 +38,8 @@ struct OpenDoc {
     last_edit: Option<Instant>,
     /// The reading view, made when the note is first shown in it.
     reading: Option<reading::ReadingCache>,
+    /// A note offset the reading view should scroll to, and since when.
+    reveal: Option<(usize, Instant)>,
     _subscription: Subscription,
 }
 
@@ -341,6 +343,7 @@ impl Shell {
                 editor,
                 last_edit: None,
                 reading: None,
+                reveal: None,
                 _subscription: subscription,
             },
         );

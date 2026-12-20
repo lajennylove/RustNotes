@@ -15,6 +15,8 @@ app_core.workspace = true
 gpui = "=0.3.0"
 gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
 live.workspace = true
+# Same parser as the Markdown view (MIT); used to find top-level blocks.
+markdown = "=1.0.0"
 mcp.workspace = true
 rayon.workspace = true
 resolve.workspace = true

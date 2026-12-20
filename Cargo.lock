@@ -198,6 +198,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "live",
+ "markdown",
  "mcp",
  "rayon",
  "resolve",

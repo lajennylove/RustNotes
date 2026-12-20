@@ -43,6 +43,21 @@ impl Reading {
         let (o, s, len) = self.map[i];
         (out < o + len).then_some(s + out - o)
     }
+
+    /// Where note offset `src` ended up in the output: its copy, or, when
+    /// it was replaced (a link, a callout line), the next copied text.
+    pub fn output_offset(&self, src: usize) -> Option<usize> {
+        let mut next: Option<(usize, usize)> = None;
+        for &(o, s, len) in &self.map {
+            if s <= src && src < s + len {
+                return Some(o + src - s);
+            }
+            if s >= src && next.is_none_or(|(ns, _)| s < ns) {
+                next = Some((s, o));
+            }
+        }
+        next.map(|(_, o)| o)
+    }
 }
 
 /// Where a link in the reading view goes.
@@ -552,6 +567,21 @@ mod tests {
         let cx = cx_with(&table, &load_self);
         let r = render("![[A]]", "A.md", &cx);
         assert_eq!(r.markdown, "[A](<rn:file/A.md>)");
+    }
+
+    #[test]
+    fn output_offsets_follow_the_note() {
+        let table = LinkTable::new(["A.md", "B.md"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let text = "---\ntags: [a]\n---\nSee [[B]] now.\n## Later\nx\n";
+        let r = render(text, "A.md", &cx);
+        let at = text.find("## Later").unwrap();
+        let out = r.output_offset(at).unwrap();
+        assert!(r.markdown[out..].starts_with("## Later"));
+        // Inside a replaced link: the text after it.
+        let link = text.find("[[B]]").unwrap() + 2;
+        assert!(r.markdown[r.output_offset(link).unwrap()..].starts_with(" now."));
     }
 
     #[test]
