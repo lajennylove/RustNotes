@@ -4,6 +4,8 @@
 //! - `rustnotes mcp --vault id=/abs/path [--vault ...]`: MCP server over stdio,
 //!   tool-compatible with obsidian-mcp@2. `serve` is accepted as an alias of `mcp`,
 //!   so `obsidian-mcp serve --vault ...` configs only need a new command.
+//! - `rustnotes recovery list --vault ...` / `recovery restore --vault ... --id <id>`:
+//!   the transaction journal in `.obsidian-mcp/transactions` (shared with obsidian-mcp).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,13 +13,16 @@ use std::time::Instant;
 
 const USAGE: &str = "usage:
   rustnotes index <path-to-vault>
-  rustnotes mcp --vault <id>=<absolute-path> [--vault <id>=<absolute-path> ...]";
+  rustnotes mcp --vault <id>=<absolute-path> [--vault <id>=<absolute-path> ...]
+  rustnotes recovery list --vault <id>=<absolute-path> [...]
+  rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("index") if args.len() == 2 => index(&args[1]),
         Some("mcp" | "serve") => mcp(&args[1..]),
+        Some("recovery") => recovery(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -63,8 +68,62 @@ fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
         eprintln!("rustnotes mcp: vault '{id}': watching {watching}, full rescan {rescan}");
     }
+    for (id, result) in server.recover_incomplete() {
+        match result {
+            Ok(ids) if ids.is_empty() => {}
+            Ok(ids) => eprintln!(
+                "rustnotes mcp: vault '{id}': rolled back {} interrupted transaction(s): {}",
+                ids.len(),
+                ids.join(", ")
+            ),
+            Err(e) => eprintln!("rustnotes mcp: vault '{id}': recovery failed: {e}"),
+        }
+    }
     server.warm_in_background();
     server.serve_stdio()?;
+    Ok(())
+}
+
+fn recovery(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (cmd, rest) = args.split_first().ok_or(USAGE)?;
+    let mut id = None;
+    let mut vault_args = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        if let Some(v) = rest[i].strip_prefix("--id=") {
+            id = Some(v.to_string());
+        } else if rest[i] == "--id" {
+            i += 1;
+            id = Some(rest.get(i).ok_or("--id needs a value")?.clone());
+        } else {
+            vault_args.push(rest[i].clone());
+        }
+        i += 1;
+    }
+    let vaults = parse_vaults(&vault_args)?;
+    let ids: Vec<String> = vaults.iter().map(|v| v.0.clone()).collect();
+    let server = mcp::Server::new(vaults)?;
+    match cmd.as_str() {
+        "list" => {
+            let mut out = serde_json::Map::new();
+            for v in &ids {
+                out.insert(
+                    v.clone(),
+                    server.recovery_list(v).unwrap_or_default().into(),
+                );
+            }
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        "restore" => {
+            let id = id.ok_or("recovery restore needs --id <transaction-id>")?;
+            let [vault] = ids.as_slice() else {
+                return Err("recovery restore works on exactly one --vault".into());
+            };
+            let tx = server.recovery_restore(vault, &id)?;
+            println!("restored {id} (as transaction {tx})");
+        }
+        _ => return Err(USAGE.into()),
+    }
     Ok(())
 }
 

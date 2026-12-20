@@ -108,6 +108,36 @@ impl Server {
         }
     }
 
+    /// Rolls back transactions that a crash left half-done (ours or
+    /// obsidian-mcp's) and prunes old journal entries. Call once at startup.
+    /// Returns `(vault id, rolled-back transaction ids or error)`.
+    pub fn recover_incomplete(&self) -> Vec<(String, Result<Vec<String>, String>)> {
+        self.vaults
+            .values()
+            .map(|v| {
+                let r = txn::recover_incomplete(&v.root).map_err(|e| e.message);
+                if matches!(&r, Ok(ids) if !ids.is_empty()) {
+                    v.live.rescan();
+                }
+                (v.id.clone(), r)
+            })
+            .collect()
+    }
+
+    /// Journal entries of one vault, newest first (`recovery list`).
+    pub fn recovery_list(&self, vault: &str) -> Option<Vec<serde_json::Value>> {
+        self.vaults.get(vault).map(|v| txn::list(&v.root))
+    }
+
+    /// Undoes a committed transaction (`recovery restore`). Returns the id of
+    /// the transaction that did the undo.
+    pub fn recovery_restore(&self, vault: &str, id: &str) -> Result<String, String> {
+        let v = self.vaults.get(vault).ok_or("unknown vault")?;
+        let r = txn::restore(&v.root, id).map_err(|e| format!("{}: {}", e.code, e.message));
+        v.live.rescan();
+        r
+    }
+
     /// How each vault is kept current: `(id, watching, rescan interval)`.
     pub fn watch_status(&self) -> Vec<(String, bool, Option<std::time::Duration>)> {
         self.vaults

@@ -1,0 +1,6 @@
+# Source and docs: always LF.
+* text=auto eol=lf
+# Test vaults and recorded MCP responses must stay byte-exact on every OS.
+tests/fixtures/** -text
+crates/mcp/tests/golden/** -text
+crates/mcp/src/tools.json -text
