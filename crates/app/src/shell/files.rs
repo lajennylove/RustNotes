@@ -1,0 +1,384 @@
+//! File explorer: folder tree, context menu and file actions.
+//!
+//! Move and delete go through the built-in MCP server's tools, so they use
+//! the same journal, lock and link rewriting as `rustnotes mcp` and
+//! obsidian-mcp (and can be undone with `rustnotes recovery`).
+
+use super::{Overlay, Pick, Shell};
+use app_core::document::SaveOutcome;
+use app_core::tree::{self, FileTree};
+use gpui::{
+    Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px,
+    uniform_list,
+};
+use gpui_component::ActiveTheme as _;
+use serde_json::{Value, json};
+
+/// Vault id used for the embedded MCP server.
+pub(super) const VAULT_ID: &str = "vault";
+
+pub(super) fn is_note(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md")
+}
+
+fn parent(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
+fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+impl Shell {
+    pub(super) fn rebuild_tree(&mut self) {
+        self.seen_generation = self.live.generation();
+        let files = self.live.files();
+        self.extra_dirs
+            .retain(|d| !files.iter().any(|f| f.rel.starts_with(&format!("{d}/"))));
+        self.tree = FileTree::build(
+            files.iter().map(|f| f.rel.as_str()),
+            self.extra_dirs.iter().map(String::as_str),
+        );
+        self.notes = self.live.markdown_under("");
+        self.refresh_rows();
+    }
+
+    /// Rebuilds the tree off the UI thread (about 25 ms for 50k files), for
+    /// changes noticed by the watcher, including our own saves.
+    pub(super) fn rebuild_tree_in_background(&mut self, cx: &mut Context<Self>) {
+        if self.tree_task.is_some() {
+            return;
+        }
+        let generation = self.live.generation();
+        let live = self.live.clone();
+        let extra = self.extra_dirs.clone();
+        self.tree_task = Some(cx.spawn(async move |this, cx| {
+            let (tree, notes) = cx
+                .background_executor()
+                .spawn(async move {
+                    let files = live.files();
+                    let tree = FileTree::build(
+                        files.iter().map(|f| f.rel.as_str()),
+                        extra.iter().map(String::as_str),
+                    );
+                    (tree, live.markdown_under(""))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.tree_task = None;
+                // A synchronous rebuild may have produced something newer.
+                if generation >= this.seen_generation {
+                    this.seen_generation = generation;
+                    this.tree = tree;
+                    this.notes = notes;
+                    this.refresh_rows();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn refresh_rows(&mut self) {
+        self.rows = self.tree.visible_rows(&self.expanded);
+    }
+
+    fn toggle_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_string());
+        }
+        self.refresh_rows();
+        cx.notify();
+    }
+
+    pub(super) fn reveal(&mut self, path: &str) {
+        for folder in tree::ancestors(path) {
+            self.expanded.insert(folder.to_string());
+        }
+        self.refresh_rows();
+        if let Some(i) = self.rows.iter().position(|r| r.path == path) {
+            self.tree_scroll.scroll_to_item(i, ScrollStrategy::Center);
+        }
+        self.sidebar = true;
+        self.side = super::Side::Files;
+    }
+
+    /// Runs one of the built-in server's tools on this vault.
+    fn tool(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.run_tool(|server, args| server.call_tool(name, args), args)
+    }
+
+    fn run_tool(
+        &self,
+        call: impl FnOnce(&mcp::Server, &Value) -> Value,
+        mut args: Value,
+    ) -> Result<Value, String> {
+        let server = self.server.as_ref().ok_or_else(|| {
+            "File actions need an Obsidian vault (a folder with .obsidian).".to_string()
+        })?;
+        args["vault"] = json!(VAULT_ID);
+        let out = call(server, &args);
+        if out["structuredContent"]["ok"] == json!(true) {
+            Ok(out["structuredContent"]["data"].clone())
+        } else {
+            Err(out["content"][0]["text"]
+                .as_str()
+                .unwrap_or("The action failed.")
+                .to_string())
+        }
+    }
+
+    /// Saves unsaved edits to `path` before another tool rewrites or moves it.
+    fn settle(&mut self, path: &str) -> bool {
+        let Some(open) = self.docs.get_mut(path) else {
+            return true;
+        };
+        if !open.doc.is_dirty() {
+            return true;
+        }
+        match open.doc.save(&self.vault) {
+            Ok(SaveOutcome::Conflict) => {
+                self.status = Some(
+                    format!("{path} changed outside RustNotes; resolve that first.").into(),
+                );
+                false
+            }
+            Ok(_) => {
+                open.last_edit = None;
+                true
+            }
+            Err(e) => {
+                self.status = Some(format!("Cannot save {path}: {e}").into());
+                false
+            }
+        }
+    }
+
+    pub(super) fn move_file(
+        &mut self,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = to.trim().trim_matches('/');
+        let to = if is_note(to) {
+            to.to_string()
+        } else {
+            format!("{to}.md")
+        };
+        if to == from || to == ".md" {
+            return;
+        }
+        if !self.settle(from) {
+            cx.notify();
+            return;
+        }
+        match self.run_tool(
+            |server, args| server.move_note_for_app(args),
+            json!({ "source": from, "destination": to, "update_links": true }),
+        ) {
+            Ok(data) => {
+                let to = data["destination"].as_str().unwrap_or(&to).to_string();
+                let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
+                self.workspace.rename(from, &to);
+                if let Some(mut open) = self.docs.remove(from) {
+                    open.doc.set_path(to.clone());
+                    open.stamp = super::stamp(&self.vault, &to);
+                    self.docs.insert(to.clone(), open);
+                }
+                self.rebuild_tree();
+                self.reveal(&to);
+                self.status = Some(
+                    match updated {
+                        0 => format!("Moved to {to}."),
+                        1 => format!("Moved to {to}; updated links in 1 note."),
+                        n => format!("Moved to {to}; updated links in {n} notes."),
+                    }
+                    .into(),
+                );
+                self.focus_active_editor(window, cx);
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tool(
+            "obsidian_delete_note",
+            json!({ "path": path, "mode": "trash", "reason": "Deleted in RustNotes" }),
+        ) {
+            Ok(_) => {
+                self.workspace.remove(path);
+                self.docs.remove(path);
+                self.rebuild_tree();
+                self.status = Some(
+                    format!("Moved {path} to the trash (rustnotes recovery list can restore it).")
+                        .into(),
+                );
+                if let Some(p) = self.workspace.active_path().map(str::to_string) {
+                    self.ensure_doc(&p, window, cx);
+                }
+                self.focus_active_editor(window, cx);
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn new_folder(&mut self, parent: &str, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().trim_matches('/');
+        if name.is_empty() {
+            return;
+        }
+        let path = join(parent, name);
+        match self.tool("obsidian_create_directory", json!({ "path": path })) {
+            Ok(_) => {
+                self.extra_dirs.push(path.clone());
+                self.rebuild_tree();
+                self.reveal(&path);
+                self.expanded.insert(path);
+                self.refresh_rows();
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
+    /// Context-menu entries for a row.
+    pub(super) fn menu_picks(&self, path: &str, is_dir: bool) -> Vec<(gpui::SharedString, Pick)> {
+        let p = path.to_string();
+        if is_dir {
+            vec![
+                ("New note".into(), Pick::NewNoteIn(p.clone())),
+                ("New folder".into(), Pick::Ask(Overlay::NewFolder { parent: p })),
+            ]
+        } else if is_note(path) {
+            vec![
+                ("Open in new tab".into(), Pick::OpenNewTab(p.clone())),
+                ("Rename…".into(), Pick::Ask(Overlay::Rename { from: p.clone() })),
+                ("Move file to…".into(), Pick::Ask(Overlay::MoveTo { from: p.clone() })),
+                ("Delete".into(), Pick::Ask(Overlay::ConfirmDelete { path: p })),
+            ]
+        } else {
+            vec![(
+                "Only Markdown notes can be renamed or deleted here for now".into(),
+                Pick::Cancel,
+            )]
+        }
+    }
+
+    /// Folder choices for "Move file to…", best match first.
+    pub(super) fn folder_picks(&self, from: &str, query: &str) -> Vec<(gpui::SharedString, Pick)> {
+        let mut folders: Vec<String> = vec![String::new()];
+        let mut seen = std::collections::HashSet::new();
+        for f in self.live.files() {
+            for a in tree::ancestors(&f.rel) {
+                if seen.insert(a.to_string()) {
+                    folders.push(a.to_string());
+                }
+            }
+        }
+        folders.extend(self.extra_dirs.iter().cloned());
+        folders.sort_by_key(|f| f.to_lowercase());
+        folders.dedup();
+        let current = parent(from);
+        folders.retain(|f| f != current);
+        let label = |f: &str| if f.is_empty() { "/".to_string() } else { f.to_string() };
+        let name = from.rsplit('/').next().unwrap_or(from).to_string();
+        let order: Vec<usize> = if query.trim().is_empty() {
+            (0..folders.len()).take(super::OVERLAY_RESULTS).collect()
+        } else {
+            app_core::fuzzy::rank(query, &folders, super::OVERLAY_RESULTS)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect()
+        };
+        order
+            .into_iter()
+            .map(|i| {
+                (
+                    label(&folders[i]).into(),
+                    Pick::MoveTo {
+                        from: from.to_string(),
+                        to: join(&folders[i], &name),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.workspace.active_path().map(str::to_string);
+        uniform_list(
+            "file-tree",
+            self.rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let theme = cx.theme();
+                range
+                    .filter_map(|i| this.rows.get(i).map(|r| (i, r.clone())))
+                    .map(|(i, row)| {
+                        let selected = active.as_deref() == Some(row.path.as_str());
+                        let arrow = match (row.is_dir, row.expanded) {
+                            (true, true) => "▾ ",
+                            (true, false) => "▸ ",
+                            _ => "",
+                        };
+                        let path = row.path.clone();
+                        let menu_path = row.path.clone();
+                        let is_dir = row.is_dir;
+                        div()
+                            .id(i)
+                            .pl(px(10. + row.depth as f32 * 14.))
+                            .pr_2()
+                            .py(px(2.))
+                            .text_sm()
+                            .truncate()
+                            .when(selected, |d| d.bg(theme.accent))
+                            .when(!row.is_dir && !is_note(&row.path), |d| {
+                                d.text_color(theme.muted_foreground)
+                            })
+                            .hover(|d| d.bg(theme.secondary_hover))
+                            .child(format!("{arrow}{}", row.name))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                    if is_dir {
+                                        this.toggle_folder(&path, cx);
+                                    } else if is_note(&path) {
+                                        let new_tab = e.modifiers.control || e.modifiers.platform;
+                                        this.open(&path, new_tab, window, cx);
+                                    } else {
+                                        this.status = Some(
+                                            format!("{path} cannot be opened in RustNotes yet.")
+                                                .into(),
+                                        );
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.picks = this.menu_picks(&menu_path, is_dir);
+                                    this.selected = 0;
+                                    this.overlay = Some(Overlay::Menu {
+                                        x: f32::from(e.position.x),
+                                        y: f32::from(e.position.y),
+                                    });
+                                                    cx.notify();
+                                }),
+                            )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.tree_scroll)
+        .flex_1()
+    }
+}

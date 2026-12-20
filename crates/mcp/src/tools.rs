@@ -174,6 +174,7 @@ pub fn call(ctx: &Ctx, name: &str, input: &Value) -> ToolResult<Value> {
         ),
         "obsidian_move_note" => move_note(
             ctx,
+            false,
             &Args::new(
                 name,
                 input,
@@ -510,7 +511,10 @@ fn delete_note(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
     Ok(out)
 }
 
-fn move_note(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
+/// `rebase_own_links`: also fix the moved note's own relative links, as
+/// Obsidian does. Off for the MCP tool (obsidian-mcp leaves them alone); the
+/// desktop app turns it on.
+pub(crate) fn move_note(ctx: &Ctx, rebase_own_links: bool, a: &Args) -> ToolResult<Value> {
     let vault = a.vault()?;
     let source = a.path("source")?;
     let destination = a.path("destination")?;
@@ -534,8 +538,20 @@ fn move_note(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
     } else {
         (Vec::new(), Vec::new(), 0)
     };
+    let bytes = if rebase_own_links {
+        let notes = fs.notes("")?;
+        let table = LinkTable::new(notes.iter().map(|f| f.rel.clone()));
+        let text = resolve::rebase_links(&read.text, &from.relative, &to.relative, &table);
+        if text == read.text {
+            read.bytes.clone()
+        } else {
+            text.into_bytes()
+        }
+    } else {
+        read.bytes.clone()
+    };
     let mut changes = vec![
-        Change::create(&to.absolute, read.bytes.clone()),
+        Change::create(&to.absolute, bytes),
         Change::delete(&from.absolute, &read.etag),
     ];
     changes.extend(links);

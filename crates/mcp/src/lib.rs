@@ -162,6 +162,17 @@ impl Server {
             .collect()
     }
 
+    /// The live view of vault `id` (shared with an embedding app, so the
+    /// folder is watched once).
+    pub fn live(&self, id: &str) -> Option<std::sync::Arc<live::LiveVault>> {
+        self.vaults.get(id).map(|v| v.live.clone())
+    }
+
+    /// The canonical root of vault `id`.
+    pub fn root(&self, id: &str) -> Option<&std::path::Path> {
+        self.vaults.get(id).map(|v| v.root.as_path())
+    }
+
     /// Runs one tool and returns the MCP `tools/call` result.
     pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
         let ctx = tools::Ctx {
@@ -173,8 +184,29 @@ impl Server {
                 "isError": true
             });
         }
+        Self::tool_result(name, tools::call(&ctx, name, arguments))
+    }
+
+    /// `obsidian_move_note` as the desktop app uses it: the moved note's own
+    /// relative links are rebased too, in the same transaction. Arguments and
+    /// result are the tool's.
+    pub fn move_note_for_app(&self, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        let name = "obsidian_move_note";
+        let result = args::Args::new(
+            name,
+            arguments,
+            &["vault", "source", "destination", "update_links", "if_match"],
+        )
+        .and_then(|a| tools::move_note(&ctx, true, &a));
+        Self::tool_result(name, result)
+    }
+
+    fn tool_result(name: &str, result: Result<Value, CallError>) -> Value {
         let title = tool_title(name);
-        match tools::call(&ctx, name, arguments) {
+        match result {
             Ok(data) => {
                 let pretty = serde_json::to_string_pretty(&data).unwrap_or_default();
                 let mut text = format!("{title} succeeded.\n{pretty}");

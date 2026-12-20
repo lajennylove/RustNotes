@@ -198,6 +198,10 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "live",
+ "mcp",
+ "rayon",
+ "search",
+ "serde_json",
  "vault",
 ]
 
@@ -1154,6 +1158,7 @@ dependencies = [
 name = "devtools"
 version = "0.1.0"
 dependencies = [
+ "app_core",
  "index",
  "mcp",
  "ofm",

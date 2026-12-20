@@ -280,6 +280,44 @@ fn replace_target(original: &str, link: &ofm::Link, source: &str, new_path: &str
     }
 }
 
+/// Rewrites the links of a note that moves from `old_source` to
+/// `new_source`, so each still points where it did (as Obsidian does when it
+/// moves a file). Only links whose target would change are touched, so bare
+/// `[[Name]]` links are left alone; every other byte is kept. `table` lists
+/// the vault before the move. Ambiguous and unresolved links stay as they are.
+pub fn rebase_links(text: &str, old_source: &str, new_source: &str, table: &LinkTable) -> String {
+    let doc = ofm::parse(text);
+    let moved = |p: String| if p == old_source { new_source.to_string() } else { p };
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut last = 0;
+    for link in &doc.links {
+        if link.target.is_empty() {
+            continue;
+        }
+        let Resolution::Resolved(before) = table.resolve_strict(&link.target, old_source) else {
+            continue;
+        };
+        let before = moved(before);
+        let after = match table.resolve_strict(&link.target, new_source) {
+            Resolution::Resolved(p) => Some(moved(p)),
+            _ => None,
+        };
+        if after.as_deref() == Some(before.as_str()) {
+            continue;
+        }
+        out.push_str(&text[last..link.range.start]);
+        out.push_str(&replace_target(
+            &text[link.range.clone()],
+            link,
+            new_source,
+            &before,
+        ));
+        last = link.range.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// Keeps the link's style: a bare name stays a bare name, a path stays a path,
 /// and an explicit `.md` stays.
 pub fn format_wiki_target(original: &str, destination: &str) -> String {
@@ -464,5 +502,18 @@ mod tests {
         assert_eq!(b.ambiguous, 1);
         let m = rewrite_links(text, "x.md", "A.md", "Z/New A.md", RewriteMode::Move, &t);
         assert_eq!(m.text, "| [[New A\\|alias]] | ![[New A]] | [[B]] |");
+    }
+
+    #[test]
+    fn rebase_keeps_targets_of_a_moved_note() {
+        let t = table();
+        let text = "[[Ideas]] [up](../Ideas.md) [same](./Notes.md) [[Projects/Notes]] [[Notes]] [[Nope]]\n";
+        let out = rebase_links(text, "Projects/Project Alpha.md", "Projects/Deep/Project Alpha.md", &t);
+        assert_eq!(
+            out,
+            "[[Ideas]] [up](../../Ideas.md) [same](../Notes.md) [[Projects/Notes]] [[Notes]] [[Nope]]\n"
+        );
+        // Nothing to do when the folder stays the same.
+        assert_eq!(rebase_links(text, "Projects/Project Alpha.md", "Projects/Renamed.md", &t), text);
     }
 }

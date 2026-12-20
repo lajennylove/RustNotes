@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+app_core.workspace = true
 ofm.workspace = true
 search.workspace = true
 index.workspace = true

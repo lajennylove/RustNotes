@@ -89,6 +89,31 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "workspace:edit-file-title",
+        name: "Rename file",
+        default_keys: &[(&[], "F2")],
+    },
+    Command {
+        id: "file-explorer:move-file",
+        name: "Move current file to another folder",
+        default_keys: &[],
+    },
+    Command {
+        id: "app:delete-file",
+        name: "Delete current file",
+        default_keys: &[],
+    },
+    Command {
+        id: "file-explorer:new-folder",
+        name: "Create new folder",
+        default_keys: &[],
+    },
+    Command {
+        id: "file-explorer:reveal-active-file",
+        name: "Reveal current file in navigation",
+        default_keys: &[],
+    },
+    Command {
         id: "global-search:open",
         name: "Search: Search in all files",
         default_keys: &[(&["Mod", "Shift"], "F")],

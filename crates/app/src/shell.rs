@@ -1,18 +1,22 @@
-//! The main window: file list, panes with tabs, editors, quick switcher,
-//! command palette and status bar.
+//! The main window: file explorer, search pane, panes with tabs, editors,
+//! quick switcher, command palette and status bar.
+
+mod files;
+mod search;
 
 use app_core::commands::{self, COMMANDS};
 use app_core::document::{DiskReaction, DiskState, Document, SaveOutcome};
 use app_core::fuzzy;
 use app_core::hotkeys::{KeyPress, Keymap};
+use app_core::tree::{FileTree, Row};
 use app_core::workspace::Workspace;
 use gpui::{
-    Context, Entity, KeyDownEvent, MouseButton, SharedString, Subscription, Window, div,
-    prelude::*, px, uniform_list,
+    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -32,22 +36,72 @@ struct OpenDoc {
     _subscription: Subscription,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Overlay {
     Switcher,
     Palette,
+    /// Type a new path for a note (moves it when the folder part changes).
+    Rename { from: String },
+    /// Pick a destination folder.
+    MoveTo { from: String },
+    NewFolder { parent: String },
+    ConfirmDelete { path: String },
+    /// File-explorer context menu at a window position.
+    Menu { x: f32, y: f32 },
+}
+
+impl Overlay {
+    fn has_input(&self) -> bool {
+        !matches!(self, Overlay::Menu { .. } | Overlay::ConfirmDelete { .. })
+    }
+
+    /// Prompts submit what was typed rather than a pick.
+    fn submits_text(&self) -> bool {
+        matches!(self, Overlay::Rename { .. } | Overlay::NewFolder { .. })
+    }
 }
 
 #[derive(Debug, Clone)]
 enum Pick {
     Open(String),
+    OpenNewTab(String),
     Create(String),
     Command(&'static str),
+    NewNoteIn(String),
+    MoveTo { from: String, to: String },
+    Delete(String),
+    /// Opens another overlay (a prompt or picker).
+    Ask(Overlay),
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Files,
+    Search,
 }
 
 pub struct Shell {
     vault: Arc<vault::Vault>,
     live: Arc<live::LiveVault>,
+    /// Embedded MCP server: journaled move/delete with link updates. `None`
+    /// when the folder has no `.obsidian` (file actions are then off).
+    server: Option<Arc<mcp::Server>>,
+    tree: FileTree,
+    rows: Vec<Row>,
+    expanded: HashSet<String>,
+    /// Folders created here that hold no file yet.
+    extra_dirs: Vec<String>,
+    seen_generation: u64,
+    tree_scroll: UniformListScrollHandle,
+    side: Side,
+    search_input: Entity<InputState>,
+    search: search::SearchState,
+    search_task: Option<Task<()>>,
+    tree_task: Option<Task<()>>,
+    /// Focus for the window itself, so keys reach the shell when no editor
+    /// or text field has focus (menus, confirmations, empty tabs).
+    focus: FocusHandle,
     workspace: Workspace,
     docs: HashMap<String, OpenDoc>,
     keymap: Keymap,
@@ -92,15 +146,45 @@ fn file_name(path: &str) -> &str {
 impl Shell {
     pub fn new(vault: vault::Vault, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vault = Arc::new(vault);
-        let live = Arc::new(
-            live::LiveVault::open(vault.root(), live::Options::default())
-                .expect("vault folder is readable"),
-        );
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();
-        let (keymap, warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
+        let (keymap, mut warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
+
+        // Share the server's watcher; finish any write an earlier crash left
+        // half done before showing files.
+        let root = std::fs::canonicalize(vault.root()).unwrap_or_else(|_| vault.root().into());
+        let (server, live) = match mcp::Server::new(vec![(files::VAULT_ID.into(), root)]) {
+            Ok(server) => {
+                for (_, result) in server.recover_incomplete() {
+                    match result {
+                        Ok(undone) if !undone.is_empty() => {
+                            warning = Some(format!(
+                                "Rolled back {} interrupted change(s) from an earlier session.",
+                                undone.len()
+                            ))
+                        }
+                        Err(e) => warning = Some(format!("Recovery check failed: {e}")),
+                        _ => {}
+                    }
+                }
+                let live = server.live(files::VAULT_ID).expect("configured vault");
+                (Some(Arc::new(server)), live)
+            }
+            Err(e) => {
+                warning = Some(format!("File actions are off: {e}"));
+                let live = live::LiveVault::open(vault.root(), live::Options::default())
+                    .expect("vault folder is readable");
+                (None, Arc::new(live))
+            }
+        };
 
         let overlay_input = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(&overlay_input, window, Self::on_overlay_input);
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search in all files…")
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&overlay_input, window, Self::on_overlay_input),
+            cx.subscribe_in(&search_input, window, Self::on_search_input),
+        ];
 
         // Background tick: autosave and outside-change checks.
         cx.spawn_in(window, async move |this, cx| {
@@ -114,9 +198,22 @@ impl Shell {
         .detach();
 
         let notes = live.markdown_under("");
-        Shell {
+        let mut shell = Shell {
             vault,
             live,
+            server,
+            tree: FileTree::build([], []),
+            rows: Vec::new(),
+            expanded: HashSet::new(),
+            extra_dirs: Vec::new(),
+            seen_generation: 0,
+            tree_scroll: UniformListScrollHandle::new(),
+            side: Side::Files,
+            search_input,
+            search: Default::default(),
+            search_task: None,
+            tree_task: None,
+            focus: cx.focus_handle(),
             workspace: Workspace::default(),
             docs: HashMap::new(),
             keymap,
@@ -127,8 +224,11 @@ impl Shell {
             status: warning.map(Into::into),
             sidebar: true,
             notes,
-            _subscriptions: vec![subscription],
-        }
+            _subscriptions: subscriptions,
+        };
+        shell.rebuild_tree();
+        shell.focus.focus(window, cx);
+        shell
     }
 
     // -- Documents ---------------------------------------------------------
@@ -152,14 +252,14 @@ impl Shell {
             state.set_value(text, window, cx);
             state
         });
-        let owned = path.to_string();
         let subscription = cx.subscribe_in(
             &editor,
             window,
             move |this: &mut Self, editor, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = editor.read(cx).value().to_string();
-                    if let Some(open) = this.docs.get_mut(&owned) {
+                    // Looked up by editor, so renames need no bookkeeping here.
+                    if let Some(open) = this.docs.values_mut().find(|o| &o.editor == editor) {
                         open.doc.set_text(value);
                         open.last_edit = Some(Instant::now());
                         cx.notify();
@@ -196,8 +296,9 @@ impl Shell {
     }
 
     fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.workspace.active_path().and_then(|p| self.docs.get(p)) {
-            open.editor.update(cx, |e, cx| e.focus(window, cx));
+        match self.workspace.active_path().and_then(|p| self.docs.get(p)) {
+            Some(open) => open.editor.update(cx, |e, cx| e.focus(window, cx)),
+            None => self.focus.focus(window, cx),
         }
     }
 
@@ -292,10 +393,8 @@ impl Shell {
                 Err(e) => self.status = Some(format!("Cannot read {path}: {e}").into()),
             }
         }
-        let notes = self.live.markdown_under("");
-        if !Arc::ptr_eq(&notes, &self.notes) {
-            self.notes = notes;
-            changed = true;
+        if self.live.generation() != self.seen_generation {
+            self.rebuild_tree_in_background(cx);
         }
         if changed {
             cx.notify();
@@ -330,9 +429,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn create_note(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let base = name.trim().trim_end_matches(".md");
-        let base = if base.is_empty() { "Untitled" } else { base };
+    fn create_note(&mut self, folder: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.trim().trim_end_matches(".md");
+        let name = if name.is_empty() { "Untitled" } else { name };
+        let base = if folder.is_empty() {
+            name.to_string()
+        } else {
+            format!("{folder}/{name}")
+        };
         let mut path = format!("{base}.md");
         let mut n = 1;
         while self.vault.resolve(&path).map(|p| p.exists()).unwrap_or(true) {
@@ -345,7 +449,8 @@ impl Shell {
         match self.vault.create(&path, b"") {
             Ok(_) => {
                 self.live.refresh_paths(&[path.as_str()]);
-                self.notes = self.live.markdown_under("");
+                self.rebuild_tree();
+                self.reveal(&path);
                 self.open(&path, false, window, cx);
             }
             Err(e) => self.status = Some(format!("Cannot create {path}: {e}").into()),
@@ -363,7 +468,35 @@ impl Shell {
                     self.save(&p);
                 }
             }
-            "file-explorer:new-file" => self.create_note("Untitled", window, cx),
+            "file-explorer:new-file" => {
+                // Obsidian's default: new notes go in the vault root.
+                self.create_note("", "Untitled", window, cx)
+            }
+            "file-explorer:new-folder" => self.show_overlay(
+                Overlay::NewFolder {
+                    parent: String::new(),
+                },
+                window,
+                cx,
+            ),
+            "workspace:edit-file-title" | "file-explorer:move-file" | "app:delete-file" => {
+                match self.workspace.active_path().map(str::to_string) {
+                    Some(from) => {
+                        let kind = match id {
+                            "workspace:edit-file-title" => Overlay::Rename { from },
+                            "file-explorer:move-file" => Overlay::MoveTo { from },
+                            _ => Overlay::ConfirmDelete { path: from },
+                        };
+                        self.show_overlay(kind, window, cx);
+                    }
+                    None => self.status = Some("No file is open.".into()),
+                }
+            }
+            "file-explorer:reveal-active-file" => {
+                if let Some(p) = self.workspace.active_path().map(str::to_string) {
+                    self.reveal(&p);
+                }
+            }
             "workspace:new-tab" => self.workspace.new_tab(),
             "workspace:close" => {
                 self.workspace.close_active_tab();
@@ -395,9 +528,7 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "app:toggle-left-sidebar" => self.sidebar = !self.sidebar,
-            "global-search:open" => {
-                self.status = Some("Search pane: coming next (use the quick switcher for now).".into());
-            }
+            "global-search:open" => self.open_search(window, cx),
             _ => {}
         }
         cx.notify();
@@ -425,6 +556,11 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                "enter" if self.overlay.as_ref().is_some_and(Overlay::submits_text) => {
+                    self.submit_prompt(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 "enter" => {
                     let new_tab = press.ctrl || press.meta;
                     self.choose(self.selected, new_tab, window, cx);
@@ -443,17 +579,44 @@ impl Shell {
     // -- Quick switcher and command palette --------------------------------
 
     fn show_overlay(&mut self, kind: Overlay, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = Some(kind);
-        let placeholder = match kind {
-            Overlay::Switcher => "Find or create a note…",
-            Overlay::Palette => "Select a command…",
+        let (placeholder, value) = match &kind {
+            Overlay::Switcher => ("Find or create a note…", String::new()),
+            Overlay::Palette => ("Select a command…", String::new()),
+            Overlay::Rename { from } => (
+                "New name (include folders to move it)",
+                from.strip_suffix(".md").unwrap_or(from).to_string(),
+            ),
+            Overlay::MoveTo { .. } => ("Type a folder…", String::new()),
+            Overlay::NewFolder { .. } => ("Folder name", String::new()),
+            Overlay::ConfirmDelete { .. } | Overlay::Menu { .. } => ("", String::new()),
         };
+        let has_input = kind.has_input();
+        self.overlay = Some(kind);
         self.overlay_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
-            input.set_value("", window, cx);
-            input.focus(window, cx);
+            input.set_value(value, window, cx);
+            if has_input {
+                input.focus(window, cx);
+            }
         });
+        if !has_input {
+            self.focus.focus(window, cx);
+        }
         self.refresh_picks(cx);
+    }
+
+    /// Enter in a text prompt (rename, new folder).
+    fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.overlay_input.read(cx).value().to_string();
+        match self.overlay.take() {
+            Some(Overlay::Rename { from }) => self.move_file(&from, &text, window, cx),
+            Some(Overlay::NewFolder { parent }) => {
+                self.new_folder(&parent, &text, cx);
+                self.focus_active_editor(window, cx);
+            }
+            other => self.overlay = other,
+        }
+        cx.notify();
     }
 
     fn hide_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -477,8 +640,18 @@ impl Shell {
     fn refresh_picks(&mut self, cx: &mut Context<Self>) {
         let query = self.overlay_input.read(cx).value().to_string();
         self.selected = 0;
-        self.picks = match self.overlay {
-            None => Vec::new(),
+        self.picks = match &self.overlay {
+            None | Some(Overlay::Rename { .. } | Overlay::NewFolder { .. }) => Vec::new(),
+            // The menu's entries are set when it opens.
+            Some(Overlay::Menu { .. }) => self.picks.clone(),
+            Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
+            Some(Overlay::ConfirmDelete { path }) => vec![
+                (
+                    format!("Move {path} to the trash").into(),
+                    Pick::Delete(path.clone()),
+                ),
+                ("Cancel".into(), Pick::Cancel),
+            ],
             Some(Overlay::Switcher) => {
                 let paths: Vec<&str> = self.notes.iter().map(|f| f.rel.as_str()).collect();
                 let mut picks: Vec<(SharedString, Pick)> = if query.trim().is_empty() {
@@ -553,7 +726,13 @@ impl Shell {
         self.overlay = None;
         match pick {
             Pick::Open(p) => self.open(&p, new_tab, window, cx),
-            Pick::Create(name) => self.create_note(&name, window, cx),
+            Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
+            Pick::Create(name) => self.create_note("", &name, window, cx),
+            Pick::NewNoteIn(folder) => self.create_note(&folder, "Untitled", window, cx),
+            Pick::MoveTo { from, to } => self.move_file(&from, &to, window, cx),
+            Pick::Delete(path) => self.delete_file(&path, window, cx),
+            Pick::Ask(kind) => self.show_overlay(kind, window, cx),
+            Pick::Cancel => self.focus_active_editor(window, cx),
             Pick::Command(id) => {
                 self.focus_active_editor(window, cx);
                 if commands::find(id).is_some() {
@@ -568,8 +747,60 @@ impl Shell {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let count = self.notes.len();
-        let active = self.workspace.active_path().map(str::to_string);
+        let tab = |id: &'static str, label: &'static str, side: Side| {
+            let active = self.side == side;
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .text_sm()
+                .rounded_sm()
+                .when(active, |d| d.bg(theme.secondary))
+                .when(!active, |d| d.text_color(theme.muted_foreground))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        if side == Side::Search {
+                            this.open_search(window, cx);
+                        } else {
+                            this.side = side;
+                            cx.notify();
+                        }
+                    }),
+                )
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .child(tab("side-files", "Files", Side::Files))
+            .child(tab("side-search", "Search", Side::Search))
+            .child(div().flex_1())
+            .when(self.side == Side::Files, |d| {
+                d.child(
+                    div()
+                        .id("new-note")
+                        .px_2()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .hover(|d| d.text_color(theme.foreground))
+                        .child("+")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                                this.run_command("file-explorer:new-file", window, cx)
+                            }),
+                        ),
+                )
+            });
+        let body = match self.side {
+            Side::Files => self.render_files(cx).into_any_element(),
+            Side::Search => self.render_search(cx).into_any_element(),
+        };
+        let theme = cx.theme();
         div()
             .w(px(260.))
             .h_full()
@@ -578,50 +809,8 @@ impl Shell {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{count} notes")),
-            )
-            .child(
-                uniform_list(
-                    "file-list",
-                    count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                        let theme = cx.theme();
-                        range
-                            .map(|i| {
-                                let path = this.notes[i].rel.clone();
-                                let depth = path.matches('/').count();
-                                let selected = active.as_deref() == Some(path.as_str());
-                                let label = file_name(&path).to_string();
-                                let click_path = path.clone();
-                                div()
-                                    .id(i)
-                                    .pl(px(12. + depth as f32 * 12.))
-                                    .pr_2()
-                                    .py(px(2.))
-                                    .text_sm()
-                                    .truncate()
-                                    .when(selected, |d| d.bg(theme.accent))
-                                    .hover(|d| d.bg(theme.secondary_hover))
-                                    .child(label)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                                            let new_tab = e.modifiers.control || e.modifiers.platform;
-                                            this.open(&click_path, new_tab, window, cx);
-                                        }),
-                                    )
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1(),
-            )
+            .child(header)
+            .child(body)
     }
 
     fn render_pane(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -775,6 +964,9 @@ impl Shell {
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let Some(kind) = &self.overlay else {
+            return div().into_any_element();
+        };
         let rows = self.picks.iter().enumerate().map(|(i, (label, _))| {
             div()
                 .id(("pick", i))
@@ -783,6 +975,7 @@ impl Shell {
                 .text_sm()
                 .rounded_sm()
                 .when(i == self.selected, |d| d.bg(theme.accent))
+                .hover(|d| d.bg(theme.secondary_hover))
                 .child(label.clone())
                 .on_mouse_down(
                     MouseButton::Left,
@@ -792,33 +985,75 @@ impl Shell {
                     }),
                 )
         });
-        div()
+        let title = match kind {
+            Overlay::Rename { .. } => Some("Rename (Enter to confirm)"),
+            Overlay::NewFolder { .. } => Some("New folder (Enter to create)"),
+            Overlay::MoveTo { .. } => Some("Move file to…"),
+            Overlay::ConfirmDelete { .. } => Some("Delete file"),
+            _ => None,
+        };
+        let panel = div()
+            .id("overlay")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded_lg()
+            .shadow_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .when_some(title, |d, t| {
+                d.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t),
+                )
+            })
+            .when(kind.has_input(), |d| d.child(Input::new(&self.overlay_input)))
+            .child(div().id("picks").flex().flex_col().overflow_y_scroll().children(rows));
+        // Clicking outside closes the overlay.
+        let backdrop = div()
+            .id("backdrop")
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(80.))
-            .child(
-                div()
-                    .id("overlay")
-                    .w(px(640.))
-                    .max_h(px(480.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_lg()
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(Input::new(&self.overlay_input))
-                    .child(div().id("picks").flex().flex_col().overflow_y_scroll().children(rows)),
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.hide_overlay(window, cx)),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.hide_overlay(window, cx)),
+            );
+        match kind {
+            Overlay::Menu { x, y } => backdrop
+                .child(
+                    panel
+                        .absolute()
+                        .left(px(*x))
+                        .top(px(*y))
+                        .w(px(220.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .into_any_element(),
+            _ => backdrop
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(80.))
+                .child(
+                    panel
+                        .w(px(640.))
+                        .max_h(px(480.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .into_any_element(),
+        }
     }
 }
 
@@ -836,6 +1071,9 @@ impl Render for Shell {
             .bg(theme.background)
             .text_color(theme.foreground)
             .capture_key_down(cx.listener(Self::on_key))
+            // Zero-size, so clicks never move focus here; keys pressed while
+            // it has focus still pass through this root's key handler.
+            .child(div().size_0().track_focus(&self.focus))
             .child(
                 div()
                     .flex_1()

@@ -111,6 +111,8 @@ struct Inner {
     files: RwLock<BTreeMap<Key, FileState>>,
     /// Every Markdown note, sorted; rebuilt lazily after any change.
     notes: Mutex<Option<Arc<[FileRef]>>>,
+    /// Bumped whenever the file list (or a file's size or time) changes.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 pub struct LiveVault {
@@ -196,6 +198,8 @@ impl Inner {
 
     fn invalidate(&self) {
         *self.notes.lock().unwrap() = None;
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Re-checks one path (file or folder) after a change notification.
@@ -273,6 +277,7 @@ impl LiveVault {
             options,
             files: RwLock::new(BTreeMap::new()),
             notes: Mutex::new(None),
+            generation: Default::default(),
         });
         inner.rescan();
 
@@ -311,6 +316,14 @@ impl LiveVault {
 
     pub fn rescan_interval(&self) -> Option<Duration> {
         self.rescan_every
+    }
+
+    /// Changes whenever the file list, or a file on it, changes: a cheap
+    /// way for a UI to know when to refresh.
+    pub fn generation(&self) -> u64 {
+        self.inner
+            .generation
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Every visible file, sorted case-insensitively.
