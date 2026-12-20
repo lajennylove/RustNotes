@@ -16,16 +16,20 @@ The full plan and roadmap are in `docs/PLAN.md`.
 - `crates/ofm` — Obsidian-Flavored Markdown scanner: frontmatter, wikilinks, embeds, Markdown links, tags, headings, block ids.
 - `crates/resolve` — link resolution (strict obsidian-mcp rules + best-candidate display rules) and link rewriting on move/delete.
 - `crates/index` — in-memory index built in parallel (rayon): backlinks, unresolved links, tags; incremental `update`/`remove`.
+- `crates/live` — live view of a vault: watched file list (notify; full rescans every 30 s on network paths or when the watcher fails) and lazily cached note texts. Reads only; writers must still check the on-disk etag.
 - `crates/mcp` — built-in MCP server (stdio JSON-RPC) with obsidian-mcp@2's 12 `obsidian_*` tools. `src/tools.json` is obsidian-mcp's exact schema (MIT, see `NOTICE.md`). The only code that writes to `.obsidian-mcp/` (trash, same layout as obsidian-mcp).
 - `crates/cli` — `rustnotes index <vault>` and `rustnotes mcp --vault id=/abs/path`.
+- `crates/devtools` — `gen-vault <dir> [notes]` (deterministic synthetic vault) and `bench <vault>`.
 - `tests/fixtures/vaults/` — sample vaults used by tests.
 
 ## MCP contract
 - `crates/mcp/tests/golden/obsidian-mcp-2.0.1.json` records obsidian-mcp's real responses on a copy of `tests/fixtures/vaults/basic`; `tests/contract.rs` replays it and must stay green. If the fixture vault changes, re-record the golden file.
-- Deliberate differences: frontmatter keys other than `tags` are kept byte-for-byte; inline tag search reports file line numbers; `./Note` links in capitalised folders resolve.
+- Deliberate differences: frontmatter keys other than `tags` are kept byte-for-byte; inline tag search reports file line numbers; `./Note` links in capitalised folders resolve; `ambiguous_links` counts only links that could mean the moved/deleted note; filename search does not read note contents (so no unreadable-note warnings in that mode).
+- Search, rename-tag and link planning read from the `live` cache; single-note tools read from disk. Every write goes through `commit` (txn + cache refresh).
 
 ## Commands
 - `cargo gc test --workspace` (cargo-gc wraps cargo and prunes stale build artifacts)
 - `cargo gc clippy --workspace --all-targets -- -D warnings`
 - `cargo run -p rustnotes-cli -- index <path-to-vault>`
 - `cargo run -p rustnotes-cli -- mcp --vault notes=<absolute-path-to-vault>`
+- Benchmarks: `cargo build --release -p devtools`, then `target/release/gen-vault <scratch-dir> 50000` and `target/release/bench <scratch-dir>`. Never point either at a real vault.

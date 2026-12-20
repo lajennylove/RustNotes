@@ -58,6 +58,12 @@ fn parse_vaults(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
 
 fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let server = mcp::Server::new(parse_vaults(args)?)?;
+    for (id, watching, rescan) in server.watch_status() {
+        // stderr only: stdout carries the MCP protocol.
+        let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
+        eprintln!("rustnotes mcp: vault '{id}': watching {watching}, full rescan {rescan}");
+    }
+    server.warm_in_background();
     server.serve_stdio()?;
     Ok(())
 }

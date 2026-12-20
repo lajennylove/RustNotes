@@ -21,6 +21,15 @@ pub struct NoteMeta {
     pub resolved: Vec<Option<String>>,
 }
 
+/// Time spent in each phase of [`Index::build_with_stats`].
+#[derive(Debug, Clone, Copy)]
+pub struct BuildStats {
+    pub list: std::time::Duration,
+    pub read_parse: std::time::Duration,
+    pub assemble: std::time::Duration,
+    pub link: std::time::Duration,
+}
+
 #[derive(Debug, Default)]
 pub struct Index {
     notes: HashMap<String, NoteMeta>,
@@ -38,6 +47,19 @@ fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
 
+fn resolve_links(table: &LinkTable, path: &str, doc: &ofm::Document) -> Vec<Option<String>> {
+    doc.links
+        .iter()
+        .map(|l| {
+            if l.target.is_empty() {
+                None
+            } else {
+                table.resolve(&l.target, path).map(str::to_string)
+            }
+        })
+        .collect()
+}
+
 fn parse_note(vault: &vault::Vault, path: &str) -> Result<NoteMeta, String> {
     let content = vault.read(path).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(&content.bytes).map_err(|_| "not valid UTF-8".to_string())?;
@@ -52,13 +74,24 @@ fn parse_note(vault: &vault::Vault, path: &str) -> Result<NoteMeta, String> {
 impl Index {
     /// Reads and parses every note in parallel.
     pub fn build(vault: &vault::Vault) -> Self {
+        Self::build_with_stats(vault).0
+    }
+
+    /// Like [`Index::build`], also reporting how long each phase took.
+    pub fn build_with_stats(vault: &vault::Vault) -> (Self, BuildStats) {
+        let t = std::time::Instant::now();
         let files = vault.files();
+        let list = t.elapsed();
+
+        let t = std::time::Instant::now();
         let parsed: Vec<_> = files
             .par_iter()
             .filter(|p| is_note(p))
             .map(|p| (p.clone(), parse_note(vault, p)))
             .collect();
+        let read_parse = t.elapsed();
 
+        let t = std::time::Instant::now();
         let mut index = Index {
             table: LinkTable::new(files.iter().cloned()),
             files: files.into_iter().collect(),
@@ -72,8 +105,20 @@ impl Index {
                 Err(e) => index.skipped.push((path, e)),
             }
         }
+        let assemble = t.elapsed();
+
+        let t = std::time::Instant::now();
         index.relink_all();
-        index
+        let link = t.elapsed();
+        (
+            index,
+            BuildStats {
+                list,
+                read_parse,
+                assemble,
+                link,
+            },
+        )
     }
 
     /// Re-reads one file after it was created or changed on disk.
@@ -114,38 +159,43 @@ impl Index {
         self.relink_all();
     }
 
+    /// Resolves every note's links (in parallel; the link table is read-only)
+    /// and rebuilds the backlink and unresolved maps.
     fn relink_all(&mut self) {
+        let table = &self.table;
+        self.notes
+            .par_iter_mut()
+            .for_each(|(path, meta)| meta.resolved = resolve_links(table, path, &meta.doc));
         self.backlinks.clear();
         self.unresolved.clear();
-        let paths: Vec<String> = self.notes.keys().cloned().collect();
-        for p in paths {
-            self.link_note(&p);
+        let notes = std::mem::take(&mut self.notes);
+        for (path, meta) in &notes {
+            self.add_edges(path, meta);
         }
+        self.notes = notes;
     }
 
     fn link_note(&mut self, path: &str) {
-        let Some(meta) = self.notes.get_mut(path) else {
+        let Some(mut meta) = self.notes.remove(path) else {
             return;
         };
-        meta.resolved = meta
-            .doc
-            .links
-            .iter()
-            .map(|l| {
-                if l.target.is_empty() {
-                    None
-                } else {
-                    self.table.resolve(&l.target, path).map(str::to_string)
-                }
-            })
-            .collect();
+        meta.resolved = resolve_links(&self.table, path, &meta.doc);
+        self.add_edges(path, &meta);
+        self.notes.insert(path.to_string(), meta);
+    }
+
+    fn add_edges(&mut self, path: &str, meta: &NoteMeta) {
         for (link, dest) in meta.doc.links.iter().zip(&meta.resolved) {
             match dest {
                 Some(d) => {
-                    self.backlinks
-                        .entry(d.clone())
-                        .or_default()
-                        .insert(path.to_string());
+                    if let Some(set) = self.backlinks.get_mut(d) {
+                        if !set.contains(path) {
+                            set.insert(path.to_string());
+                        }
+                    } else {
+                        self.backlinks
+                            .insert(d.clone(), BTreeSet::from([path.to_string()]));
+                    }
                 }
                 None if !link.target.is_empty() => {
                     self.unresolved

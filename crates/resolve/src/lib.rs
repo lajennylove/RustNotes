@@ -131,12 +131,11 @@ impl LinkTable {
         let normalized = strip_md(target.strip_prefix("./").unwrap_or(target)).to_lowercase();
         // obsidian-mcp@2 compares this path without lowercasing the folder, so it
         // misses `./Note` links inside capitalised folders. We resolve them.
+        if let Some(p) = self.exact.get(&normalized) {
+            return Resolution::Resolved(p.clone());
+        }
         let relative = strip_md(&join_normalize(dirname(source), &normalized)).to_lowercase();
-        if let Some(p) = self
-            .exact
-            .get(&normalized)
-            .or_else(|| self.exact.get(&relative))
-        {
+        if let Some(p) = self.exact.get(&relative) {
             return Resolution::Resolved(p.clone());
         }
         if target.contains('/') {
@@ -200,7 +199,7 @@ pub enum RewriteMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteResult {
     pub text: String,
-    /// Links left alone because their target was ambiguous.
+    /// Links left alone because they are ambiguous and one candidate is `old_path`.
     pub ambiguous: usize,
 }
 
@@ -223,8 +222,12 @@ pub fn rewrite_links(
             continue;
         }
         match table.resolve_strict(&link.target, source) {
-            Resolution::Ambiguous(_) => {
-                ambiguous += 1;
+            Resolution::Ambiguous(candidates) => {
+                // Only count links that might have meant `old_path`. obsidian-mcp@2
+                // counts every ambiguous link in the note, related or not.
+                if candidates.iter().any(|c| c == old_path) {
+                    ambiguous += 1;
+                }
                 continue;
             }
             Resolution::Resolved(p) if p == old_path => {}
@@ -455,7 +458,10 @@ mod tests {
         let text = "| [[A\\|alias]] | ![[A]] | [[B]] |";
         let r = rewrite_links(text, "x.md", "A.md", "", RewriteMode::MarkBroken, &t);
         assert_eq!(r.text, "| ~~[[A\\|alias]]~~ | ~~![[A]]~~ | [[B]] |");
-        assert_eq!(r.ambiguous, 1);
+        assert_eq!(r.ambiguous, 0, "[[B]] is ambiguous but cannot mean A");
+        let b = rewrite_links(text, "x.md", "Sub/B.md", "", RewriteMode::MarkBroken, &t);
+        assert_eq!(b.text, text);
+        assert_eq!(b.ambiguous, 1);
         let m = rewrite_links(text, "x.md", "A.md", "Z/New A.md", RewriteMode::Move, &t);
         assert_eq!(m.text, "| [[New A\\|alias]] | ![[New A]] | [[B]] |");
     }

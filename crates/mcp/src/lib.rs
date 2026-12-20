@@ -85,9 +85,35 @@ impl Server {
                     return Err(format!("Vaults '{other_id}' and '{id}' overlap."));
                 }
             }
-            map.insert(id.clone(), VaultFs { id, root });
+            let live = live::LiveVault::open(&root, live::Options::default())
+                .map_err(|e| format!("Vault '{id}' cannot be listed: {e}"))?;
+            map.insert(
+                id.clone(),
+                VaultFs {
+                    id,
+                    root,
+                    live: std::sync::Arc::new(live),
+                },
+            );
         }
         Ok(Self { vaults: map })
+    }
+
+    /// Loads every note into memory on background threads, so the first search
+    /// does not pay for reading the whole vault.
+    pub fn warm_in_background(&self) {
+        for fs in self.vaults.values() {
+            let live = fs.live.clone();
+            std::thread::spawn(move || live.warm());
+        }
+    }
+
+    /// How each vault is kept current: `(id, watching, rescan interval)`.
+    pub fn watch_status(&self) -> Vec<(String, bool, Option<std::time::Duration>)> {
+        self.vaults
+            .values()
+            .map(|v| (v.id.clone(), v.live.is_watching(), v.live.rescan_interval()))
+            .collect()
     }
 
     /// Runs one tool and returns the MCP `tools/call` result.

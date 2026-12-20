@@ -1,0 +1,19 @@
+[package]
+name = "live"
+description = "Live view of a vault: watched file list and cached note texts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memchr.workspace = true
+notify.workspace = true
+rayon.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

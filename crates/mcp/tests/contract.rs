@@ -200,3 +200,40 @@ fn rejects_bad_configuration() {
     ]);
     assert!(overlap.unwrap_err().contains("overlap"));
 }
+
+/// Edits made by other programs must show up in search without a restart.
+#[test]
+fn search_sees_outside_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    copy_dir(&fixture(), &root);
+    let server = mcp::Server::new(vec![("v".into(), root.clone())]).unwrap();
+    let search = |q: &str| {
+        let out = server.call_tool(
+            "obsidian_search_vault",
+            &serde_json::json!({"vault": "v", "query": q}),
+        );
+        out["structuredContent"]["data"]["count"].as_u64().unwrap()
+    };
+    // Warm the cache, then change files behind the server's back.
+    assert_eq!(search("purple elephant"), 0);
+    std::fs::write(root.join("Ideas.md"), "# Ideas\npurple elephant\n").unwrap();
+    std::fs::create_dir_all(root.join("Inbox")).unwrap();
+    std::fs::write(root.join("Inbox/New.md"), "a purple elephant too").unwrap();
+    let start = std::time::Instant::now();
+    while search("purple elephant") != 2 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "outside changes not picked up"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    std::fs::remove_file(root.join("Inbox/New.md")).unwrap();
+    while search("purple elephant") != 1 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "delete not picked up"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
