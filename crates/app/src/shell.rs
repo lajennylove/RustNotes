@@ -698,6 +698,7 @@ impl Shell {
             Overlay::Palette => ("Select a command…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
+                // Notes hide `.md`; other files show their extension.
                 from.strip_suffix(".md").unwrap_or(from).to_string(),
             ),
             Overlay::MoveTo { .. } => ("Type a folder…", String::new()),
@@ -768,7 +769,11 @@ impl Shell {
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
             Some(Overlay::ConfirmDelete { path }) => vec![
                 (
-                    format!("Move {path} to the trash").into(),
+                    if files::is_note(path) {
+                        format!("Move {path} to the trash").into()
+                    } else {
+                        format!("Delete {path} (rustnotes recovery can restore it)").into()
+                    },
                     Pick::Delete(path.clone()),
                 ),
                 ("Cancel".into(), Pick::Cancel),

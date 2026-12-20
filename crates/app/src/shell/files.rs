@@ -163,6 +163,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let to = to.trim().trim_matches('/');
+        if !is_note(from) {
+            self.move_attachment(from, to, cx);
+            return;
+        }
         let to = if is_note(to) {
             to.to_string()
         } else {
@@ -205,7 +209,63 @@ impl Shell {
         cx.notify();
     }
 
+    /// Renames or moves a file that is not a note; embeds of it are updated.
+    /// A name typed without an extension keeps the old one.
+    fn move_attachment(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let name = to.rsplit('/').next().unwrap_or(to);
+        let to = match from.rsplit_once('.') {
+            Some((_, ext)) if !name.contains('.') && !name.is_empty() => format!("{to}.{ext}"),
+            _ => to.to_string(),
+        };
+        if to.is_empty() || to == from {
+            return;
+        }
+        // Embeds anywhere may be rewritten, so save every unsaved note first.
+        let all: Vec<String> = self.docs.keys().cloned().collect();
+        if !all.iter().all(|p| self.settle(p)) {
+            cx.notify();
+            return;
+        }
+        match self.run_tool(
+            |server, args| server.move_file_for_app(args),
+            json!({ "source": from, "destination": to }),
+        ) {
+            Ok(data) => {
+                let to = data["destination"].as_str().unwrap_or(&to).to_string();
+                let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
+                self.rebuild_tree();
+                self.reveal(&to);
+                self.status = Some(
+                    format!(
+                        "Moved to {to}; updated links in {}.",
+                        plural(updated, "note")
+                    )
+                    .into(),
+                );
+            }
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
+    }
+
     pub(super) fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_note(path) {
+            match self.run_tool(
+                |server, args| server.delete_file_for_app(args),
+                json!({ "path": path }),
+            ) {
+                Ok(_) => {
+                    self.rebuild_tree();
+                    self.status = Some(
+                        format!("Deleted {path} (rustnotes recovery list can restore it).").into(),
+                    );
+                }
+                Err(e) => self.status = Some(e.into()),
+            }
+            self.focus_active_editor(window, cx);
+            cx.notify();
+            return;
+        }
         match self.tool(
             "obsidian_delete_note",
             json!({ "path": path, "mode": "trash", "reason": "Deleted in RustNotes" }),
@@ -411,10 +471,20 @@ impl Shell {
                 ),
             ]
         } else {
-            vec![(
-                "Only Markdown notes can be renamed or deleted here for now".into(),
-                Pick::Cancel,
-            )]
+            vec![
+                (
+                    "Rename…".into(),
+                    Pick::Ask(Overlay::Rename { from: p.clone() }),
+                ),
+                (
+                    "Move file to…".into(),
+                    Pick::Ask(Overlay::MoveTo { from: p.clone() }),
+                ),
+                (
+                    "Delete".into(),
+                    Pick::Ask(Overlay::ConfirmDelete { path: p }),
+                ),
+            ]
         }
     }
 

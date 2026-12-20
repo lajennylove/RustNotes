@@ -98,6 +98,59 @@ pub(crate) fn move_folder(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
         return Err(a.fail("destination", "A folder cannot move into itself."));
     }
     let contents = walk(fs, &from)?;
+    move_tree(fs, &from, &to, contents)
+}
+
+/// Renames or moves one file of any kind (attachments included) and fixes
+/// the links and embeds that point at it.
+pub(crate) fn move_file(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
+    let fs = ctx.vault(&a.vault()?)?;
+    let from = fs.resolve_existing(&a.path("source")?, false)?;
+    if !from.absolute.is_file() {
+        return Err(ToolFailure::new("NOTE_NOT_FOUND", "The file does not exist.").into());
+    }
+    let from = from.relative;
+    let to = fs.resolve_new(&a.path("destination")?, false)?.relative;
+    if from == to {
+        return Err(a.fail("destination", "destination must differ from source."));
+    }
+    if from.to_lowercase() == to.to_lowercase() {
+        return Err(ToolFailure::new(
+            "INVALID_ARGUMENT",
+            "Renaming a file only by letter case is not supported yet; rename it to another name first.",
+        )
+        .into());
+    }
+    if fs.absolute_of(&to).exists() {
+        return Err(ToolFailure::new("ALREADY_EXISTS", "The destination already exists.").into());
+    }
+    let contents = Contents {
+        dirs: Vec::new(),
+        files: vec![from.clone()],
+    };
+    move_tree(fs, &from, &to, contents)
+}
+
+/// Deletes one file that is not a note (notes go through
+/// `obsidian_delete_note`). Its bytes stay in the journal, so
+/// `rustnotes recovery restore` brings it back.
+pub(crate) fn delete_file(ctx: &Ctx, a: &Args) -> ToolResult<Value> {
+    let fs = ctx.vault(&a.vault()?)?;
+    let entry = fs.resolve_existing(&a.path("path")?, false)?;
+    if !entry.absolute.is_file() {
+        return Err(ToolFailure::new("NOTE_NOT_FOUND", "The file does not exist.").into());
+    }
+    let bytes =
+        std::fs::read(&entry.absolute).map_err(|e| ToolFailure::from_io(&e, "read a file"))?;
+    let changes = vec![Change::delete(&entry.absolute, &sha256(&bytes))];
+    let id = commit(fs, changes, std::slice::from_ref(&entry.relative))?;
+    Ok(json!({ "path": entry.relative, "transaction_id": id }))
+}
+
+/// Moves `contents` (everything under `from`, or `from` itself when it is a
+/// file) to `to` in one transaction, fixing links both ways.
+fn move_tree(fs: &VaultFs, from: &str, to: &str, contents: Contents) -> ToolResult<Value> {
+    let (from, to) = (from.to_string(), to.to_string());
     let moves: HashMap<String, String> = contents
         .files
         .iter()

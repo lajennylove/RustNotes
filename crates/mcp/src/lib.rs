@@ -227,6 +227,30 @@ impl Server {
         Self::tool_result(name, result)
     }
 
+    /// Renames or moves one file of any kind (`vault`, `source`,
+    /// `destination`), fixing links and embeds that point at it. App-only.
+    pub fn move_file_for_app(&self, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        let name = "obsidian_move_note";
+        let result = args::Args::new(name, arguments, &["vault", "source", "destination"])
+            .and_then(|a| folders::move_file(&ctx, &a));
+        Self::tool_result(name, result)
+    }
+
+    /// Deletes one non-note file (`vault`, `path`); undoable with
+    /// `rustnotes recovery restore`. App-only.
+    pub fn delete_file_for_app(&self, arguments: &Value) -> Value {
+        let ctx = tools::Ctx {
+            vaults: &self.vaults,
+        };
+        let name = "obsidian_delete_note";
+        let result = args::Args::new(name, arguments, &["vault", "path"])
+            .and_then(|a| folders::delete_file(&ctx, &a));
+        Self::tool_result(name, result)
+    }
+
     /// Moves a folder and everything in it to the trash (`vault`, `path`,
     /// `reason`). Journaled, so `rustnotes recovery restore` undoes it.
     pub fn delete_folder_for_app(&self, arguments: &Value) -> Value {

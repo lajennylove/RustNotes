@@ -124,3 +124,32 @@ fn deleting_a_folder_trashes_it_and_can_be_undone() {
     );
     assert!(root.join("Projects/Empty").is_dir());
 }
+
+#[test]
+fn renaming_an_attachment_fixes_embeds_and_delete_can_be_undone() {
+    let (_d, root) = vault();
+    let server = Server::new(vec![("v".into(), root.clone())]).unwrap();
+    let result = server.move_file_for_app(&json!({
+        "vault": "v", "source": "Projects/pic.png", "destination": "Media/diagram.png"
+    }));
+    let data = ok(&result);
+    assert_eq!(data["updated_backlinks"], json!(["Home.md"]));
+    assert_eq!(
+        read(&root, "Home.md"),
+        "[[Alpha]] [[Projects/Sub/Beta|b]] ![[Media/diagram.png]]\r\n"
+    );
+    assert_eq!(
+        fs::read(root.join("Media/diagram.png")).unwrap(),
+        [0u8, 159, 146, 150]
+    );
+    assert!(!root.join("Projects/pic.png").exists());
+
+    let result = server.delete_file_for_app(&json!({ "vault": "v", "path": "Media/diagram.png" }));
+    let id = ok(&result)["transaction_id"].as_str().unwrap().to_string();
+    assert!(!root.join("Media/diagram.png").exists());
+    mcp::txn::restore(&root, &id).unwrap();
+    assert_eq!(
+        fs::read(root.join("Media/diagram.png")).unwrap(),
+        [0u8, 159, 146, 150]
+    );
+}
