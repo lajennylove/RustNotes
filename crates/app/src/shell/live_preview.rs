@@ -10,14 +10,16 @@
 //! downward over spacer rows the editor reserves below it (and over the
 //! hidden lines of a `$$` block). A formula shows its source until it is
 //! typeset; the editor looks again when one finishes (`math::finished`).
-//! ```` ```mermaid ```` blocks are drawn the same way (`mermaid::finished`).
+//! ```` ```mermaid ```` blocks, Excalidraw drawings (embedded, or a drawing
+//! note's own `## Drawing` block) and tables are drawn the same way
+//! (`mermaid::finished`); a table's rows fit in its own lines.
 //!
 //! Callouts keep their text editable: the `> [!kind]` becomes the kind's
 //! symbol (and name, without a title), the other lines' `> ` coloured bars,
 //! and every row of the callout gets a tinted band (a line decoration).
 
 use super::{Shell, math, mermaid};
-use app_core::livepreview::{self, Conceal, Object, Placed};
+use app_core::livepreview::{self, Align, Conceal, Object, Placed};
 use gpui::{
     App, Context, Entity, EntityInputHandler as _, IntoElement, ParentElement, Styled, Window, div,
     img, prelude::FluentBuilder as _, px,
@@ -217,6 +219,7 @@ fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> gpu
                 .into_any_element()
         }
         id if id.starts_with("diagram") => render_diagram(id, token, cx),
+        id if id.starts_with("table") => render_table(id, token, cx),
         id if id.starts_with("image") => render_image(id, h),
         id if id.starts_with("math") => render_math(id, token, cx),
         _ => div().w(px(0.)).h(h).into_any_element(),
@@ -246,17 +249,29 @@ fn render_image(id: &str, h: gpui::Pixels) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// `diagram SEP width SEP source`: the diagram centred from the row's top.
+/// `diagram SEP kind SEP width SEP generation SEP source`: the diagram
+/// centred from the row's top. `kind`: `m` Mermaid source, `s` a drawing's
+/// block source, `f` a drawing file's path (embedded alone on its line, at
+/// the left like an image), `F` the same in text (below the line).
 fn render_diagram(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
     let h = token.line_height();
-    let mut f = id.splitn(3, SEP).skip(1);
+    let mut f = id.splitn(5, SEP).skip(1);
+    let kind = f.next().unwrap_or_default();
     let width: f32 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0.0);
+    let generation: u64 = f.next().and_then(|g| g.parse().ok()).unwrap_or(0);
     let source = f.next().unwrap_or_default();
-    let Ok(Some((image, w, ih))) = mermaid::for_editor(source, cx) else {
+    let Ok(Some((image, w, ih))) = drawn(kind, source, generation, cx) else {
         return div().w(px(0.)).h(h).into_any_element();
     };
     let (w, ih) = (width, ih * width / w);
-    let left = ((f32::from(token.available_width()) - w) / 2.0).max(0.0);
+    let (left, top) = match kind {
+        "f" => (0.0, 2.0),
+        "F" => (0.0, f32::from(h) + 4.0),
+        _ => (
+            ((f32::from(token.available_width()) - w) / 2.0).max(0.0),
+            4.0,
+        ),
+    };
     div()
         .w(px(1.))
         .h(h)
@@ -264,11 +279,126 @@ fn render_diagram(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::A
         .child(
             img(image)
                 .absolute()
-                .top(px(4.))
+                .top(px(top))
                 .left(px(left))
                 .w(px(w))
                 .h(px(ih)),
         )
+        .into_any_element()
+}
+
+/// A diagram or drawing, by its token kind (see [`render_diagram`]).
+#[allow(clippy::type_complexity)]
+fn drawn(
+    kind: &str,
+    source: &str,
+    generation: u64,
+    cx: &mut App,
+) -> Result<Option<(std::sync::Arc<gpui::Image>, f32, f32)>, ()> {
+    match kind {
+        "m" => mermaid::for_editor(source, cx),
+        "s" => mermaid::scene_for_editor(source, cx),
+        _ => mermaid::drawing_file_for_editor(std::path::Path::new(source), generation, cx),
+    }
+}
+
+/// Separates a table token's rows and cells.
+const ROW: char = '\u{2}';
+const CELL: char = '\u{3}';
+
+/// A table token's id: `table SEP aligns SEP widths SEP rows`.
+fn table_id(align: &[Align], rows: &[Vec<String>], char_width: f32) -> String {
+    let aligns: String = align
+        .iter()
+        .map(|a| match a {
+            Align::Center => 'c',
+            Align::Right => 'r',
+            _ => 'l',
+        })
+        .collect();
+    let widths: Vec<String> = (0..align.len())
+        .map(|c| {
+            let chars = rows
+                .iter()
+                .map(|r| r[c].chars().count())
+                .max()
+                .unwrap_or(0)
+                .clamp(3, 48);
+            format!("{}", chars as f32 * char_width + 20.0)
+        })
+        .collect();
+    let rows: Vec<String> = rows.iter().map(|r| r.join(&CELL.to_string())).collect();
+    format!(
+        "table{SEP}{aligns}{SEP}{}{SEP}{}",
+        widths.join(","),
+        rows.join(&ROW.to_string())
+    )
+}
+
+/// A table drawn from its header row down, one line per row (the delimiter
+/// row's line stays free below it); narrowed to fit the editor.
+fn render_table(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let h = token.line_height();
+    let mut f = id.splitn(4, SEP).skip(1);
+    let aligns: Vec<char> = f.next().unwrap_or_default().chars().collect();
+    let mut widths: Vec<f32> = f
+        .next()
+        .unwrap_or_default()
+        .split(',')
+        .map(|w| w.parse().unwrap_or(40.0))
+        .collect();
+    let total: f32 = widths.iter().sum();
+    let room = f32::from(token.available_width()) - 4.0;
+    if total > room && total > 0.0 {
+        widths.iter_mut().for_each(|w| *w *= room / total);
+    }
+    let rows = f.next().unwrap_or_default();
+    let mut table = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(theme.border)
+        .rounded_sm()
+        .bg(theme.background)
+        .overflow_hidden();
+    for (r, row) in rows.split(ROW).enumerate() {
+        let mut line = div()
+            .flex()
+            .h(h)
+            .when(r > 0, |d| d.border_t_1().border_color(theme.border));
+        if r == 0 {
+            line = line.bg(theme.secondary).font_weight(gpui::FontWeight::BOLD);
+        }
+        for (c, cell) in row.split(CELL).enumerate() {
+            let w = widths.get(c).copied().unwrap_or(40.0);
+            let cell_div = div()
+                .w(px(w))
+                .h_full()
+                .px_2()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .when(c > 0, |d| d.border_l_1().border_color(theme.border))
+                .map(|d| match aligns.get(c) {
+                    Some('c') => d.justify_center(),
+                    Some('r') => d.justify_end(),
+                    _ => d,
+                })
+                .child(cell.to_string());
+            line = line.child(cell_div);
+        }
+        table = table.child(line);
+    }
+    div()
+        .w(px(1.))
+        .h(h)
+        .relative()
+        .child(table)
         .into_any_element()
 }
 
@@ -366,6 +496,8 @@ impl Shell {
         let table = self.link_table();
         let root = self.vault.root().to_path_buf();
         let line_height = f32::from(cx.theme().mono_font_size) * 1.5;
+        let char_width = f32::from(cx.theme().mono_font_size) * 0.6;
+        let generation = self.live.generation();
         let Some(open) = self.docs.values_mut().find(|o| o.editor == *editor) else {
             return;
         };
@@ -466,19 +598,52 @@ impl Shell {
                         // In a line, a formula takes no extra rows.
                         (id, if alone { h + 4.0 } else { 0.0 }, false)
                     }
-                    Object::Diagram { source } => {
-                        let (w, h) = match mermaid::for_editor(source, cx) {
+                    Object::Diagram { source } | Object::Scene { source } => {
+                        let kind = if matches!(p.object, Object::Diagram { .. }) {
+                            "m"
+                        } else {
+                            "s"
+                        };
+                        let (w, h) = match drawn(kind, source, generation, cx) {
                             Ok(Some((_, w, h))) if w > 0.0 => (w, h),
                             Ok(None) => {
                                 waiting = true;
                                 continue;
                             }
-                            // Shown as source (with Mermaid's highlighting).
+                            // Shown as source.
                             _ => continue,
                         };
                         let shown = w.min(MAX_DIAGRAM_WIDTH);
-                        let id = format!("diagram{SEP}{shown}{SEP}{source}");
+                        let id =
+                            format!("diagram{SEP}{kind}{SEP}{shown}{SEP}{generation}{SEP}{source}");
                         (id, h * shown / w + 8.0, false)
+                    }
+                    Object::Drawing { target, width } => {
+                        let Some(path) = app_core::links::resolve_target(&table, target, &note)
+                        else {
+                            continue;
+                        };
+                        let mut abs = root.clone();
+                        abs.extend(path.split('/'));
+                        let (w, h) = match mermaid::drawing_file_for_editor(&abs, generation, cx) {
+                            Ok(Some((_, w, h))) if w > 0.0 => (w, h),
+                            Ok(None) => {
+                                waiting = true;
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        let shown = width.map_or(w, |x| x as f32).min(MAX_DIAGRAM_WIDTH);
+                        let source = abs.display();
+                        let kind = if p.alone { "f" } else { "F" };
+                        let id =
+                            format!("diagram{SEP}{kind}{SEP}{shown}{SEP}{generation}{SEP}{source}");
+                        // In text, it goes below the line, like an image.
+                        (id, h * shown / w + 8.0, !p.alone)
+                    }
+                    Object::Table { align, rows } => {
+                        // Rows fit in the table's own lines.
+                        (table_id(align, rows, char_width), 0.0, false)
                     }
                 };
                 let needed = (height / line_height).ceil() as usize;

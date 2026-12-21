@@ -369,6 +369,27 @@ pub enum Object {
     Math { tex: String, display: bool },
     /// A ```` ```mermaid ```` block's source.
     Diagram { source: String },
+    /// An Excalidraw drawing written in this note (its `## Drawing` block):
+    /// the block's kind (`json`, `compressed-json`), a line break, its data.
+    Scene { source: String },
+    /// An embedded Excalidraw drawing (`![[Drawing.excalidraw]]`), with the
+    /// width asked for, if any.
+    Drawing { target: String, width: Option<u32> },
+    /// A table: the header row first, then the body rows, with each column's
+    /// alignment. Cells hold the text shown (markup hidden).
+    Table {
+        align: Vec<Align>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+/// A table column's alignment (`:--`, `:-:`, `--:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Default,
+    Left,
+    Center,
+    Right,
 }
 
 /// An object found in the source.
@@ -387,6 +408,12 @@ pub struct Placed {
 }
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "avif"];
+
+/// An Excalidraw plugin file, as embeds name them.
+fn is_drawing_path(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    t.ends_with(".excalidraw") || t.ends_with(".excalidraw.md")
+}
 
 fn is_image_path(target: &str) -> bool {
     target
@@ -419,7 +446,8 @@ pub fn objects(text: &str) -> Vec<Placed> {
     };
     let mut out = Vec::new();
     for link in ofm::parse(text).links {
-        if !link.embed || !is_image_path(&link.target) || hidden_by(&link.range) {
+        let drawing = is_drawing_path(&link.target);
+        if !link.embed || !(drawing || is_image_path(&link.target)) || hidden_by(&link.range) {
             continue;
         }
         let r = link.range.clone();
@@ -433,10 +461,12 @@ pub fn objects(text: &str) -> Vec<Placed> {
             .and_then(|a| a.rsplit('|').next())
             .and_then(|w| w.split('x').next())
             .and_then(|w| w.trim().parse().ok());
+        let target = link.target.clone();
         out.push(Placed {
-            object: Object::Image {
-                target: link.target.clone(),
-                width,
+            object: if drawing {
+                Object::Drawing { target, width }
+            } else {
+                Object::Image { target, width }
             },
             hidden: Vec::new(),
             block: line_of(r.start),
@@ -445,6 +475,8 @@ pub fn objects(text: &str) -> Vec<Placed> {
         });
     }
     out.extend(skip.iter().filter_map(|s| mermaid_block(text, s.clone())));
+    out.extend(scene_block(text, &skip));
+    out.extend(tables(text, &skip));
     let mut block: Option<(usize, Vec<Range<usize>>)> = None;
     for (start, line) in lines(text) {
         let range = start..start + line.len();
@@ -534,6 +566,161 @@ fn mermaid_block(text: &str, block: Range<usize>) -> Option<Placed> {
         block,
         alone: true,
     })
+}
+
+/// The lines of a fenced block after the first, as hidden ranges.
+fn rest_lines(text: &str, block: &Range<usize>) -> Vec<Range<usize>> {
+    lines(&text[block.clone()])
+        .skip(1)
+        .filter(|(_, l)| !l.is_empty())
+        .map(|(s, l)| block.start + s..block.start + s + l.len())
+        .collect()
+}
+
+/// In an Excalidraw note, its `## Drawing` block, drawn over the block.
+fn scene_block(text: &str, skip: &[Range<usize>]) -> Option<Placed> {
+    let (kind, data) = crate::reading::excalidraw_drawing(text)?;
+    let heading = text.find("## Drawing")?;
+    let block = skip.iter().find(|s| {
+        s.start > heading
+            && text[(*s).clone()]
+                .trim_start()
+                .starts_with(&format!("```{kind}"))
+    })?;
+    let first = lines(&text[block.clone()]).next()?.1.len();
+    Some(Placed {
+        range: block.start..block.start + first,
+        object: Object::Scene {
+            source: format!("{kind}\n{data}"),
+        },
+        hidden: rest_lines(text, block),
+        block: block.clone(),
+        alone: true,
+    })
+}
+
+/// A table row's cells, split on `|` outside code spans, wikilinks and `\|`.
+fn cells(line: &str) -> Vec<&str> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = if t.ends_with('|') && !t.ends_with("\\|") {
+        &t[..t.len() - 1]
+    } else {
+        t
+    };
+    let b = t.as_bytes();
+    let (mut out, mut from, mut code, mut link) = (Vec::new(), 0, false, 0usize);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'`' => code = !code,
+            b'[' if !code && b.get(i + 1) == Some(&b'[') => {
+                link += 1;
+                i += 1;
+            }
+            b']' if !code && link > 0 && b.get(i + 1) == Some(&b']') => {
+                link -= 1;
+                i += 1;
+            }
+            b'|' if !code && link == 0 => {
+                out.push(t[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(t[from..].trim());
+    out
+}
+
+/// A delimiter row's alignments, or `None` if `line` is not one.
+fn delimiter_row(line: &str) -> Option<Vec<Align>> {
+    if !line.contains('-') {
+        return None;
+    }
+    cells(line)
+        .into_iter()
+        .map(|c| {
+            let dashes = c.trim_start_matches(':').trim_end_matches(':');
+            if dashes.is_empty() || !dashes.bytes().all(|b| b == b'-') {
+                return None;
+            }
+            Some(match (c.starts_with(':'), c.ends_with(':')) {
+                (true, true) => Align::Center,
+                (true, false) => Align::Left,
+                (false, true) => Align::Right,
+                (false, false) => Align::Default,
+            })
+        })
+        .collect()
+}
+
+/// What a cell shows: its text with Live Preview's hidden markup left out.
+fn cell_text(cell: &str) -> String {
+    let cell = cell.replace("\\|", "|");
+    let mut out = String::with_capacity(cell.len());
+    let mut at = 0;
+    for (r, c) in conceals(&cell) {
+        if c == Conceal::Hide && r.start >= at {
+            out.push_str(&cell[at..r.start]);
+            at = r.end;
+        }
+    }
+    out.push_str(&cell[at..]);
+    out
+}
+
+/// Tables (a header row, a delimiter row with as many cells, body rows),
+/// outside code, front matter, comments and quotes.
+fn tables(text: &str, skip: &[Range<usize>]) -> Vec<Placed> {
+    let all: Vec<(usize, &str)> = lines(text).collect();
+    let free = |(s, l): (usize, &str)| {
+        !skip.iter().any(|k| k.start < s + l.len() + 1 && s < k.end)
+            && !l.trim_start().starts_with('>')
+            && l.contains('|')
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < all.len() {
+        let (start, head) = all[i];
+        let header = cells(head);
+        let align = delimiter_row(all[i + 1].1);
+        let fits = align.as_ref().is_some_and(|a| a.len() == header.len());
+        if !free(all[i]) || !free(all[i + 1]) || !fits {
+            i += 1;
+            continue;
+        }
+        let align = align.unwrap_or_default();
+        let mut end = i + 2;
+        while end < all.len() && free(all[end]) && !all[end].1.trim().is_empty() {
+            end += 1;
+        }
+        let rows = std::iter::once(i)
+            .chain(i + 2..end)
+            .map(|r| {
+                let mut row: Vec<String> = cells(all[r].1).into_iter().map(cell_text).collect();
+                row.resize(align.len(), String::new());
+                row
+            })
+            .collect();
+        let (last, last_line) = all[end - 1];
+        let block = start..last + last_line.len();
+        out.push(Placed {
+            range: start..start + head.len(),
+            object: Object::Table { align, rows },
+            hidden: all[i + 1..end]
+                .iter()
+                .filter(|(_, l)| !l.is_empty())
+                .map(|&(s, l)| s..s + l.len())
+                .collect(),
+            block,
+            alone: true,
+        });
+        i = end;
+    }
+    out
 }
 
 /// `$...$` and `$$...$$` within one line. Like Obsidian, single-dollar math
@@ -670,6 +857,46 @@ mod tests {
                 ("> ", Conceal::Quote),
                 ("> ", Conceal::Quote),
             ]
+        );
+    }
+
+    #[test]
+    fn tables_and_drawings_are_objects() {
+        let t = "| A | **B** | [[x\\|y]] |\n|:--|:-:|--:|\n| 1 | `a|b` | c |\n|2|\nnot a row\n\n| no | delimiter |\n![[Plan.excalidraw|200]]\n";
+        let got = objects(t);
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            &t[got[0].block.clone()],
+            "| A | **B** | [[x\\|y]] |\n|:--|:-:|--:|\n| 1 | `a|b` | c |\n|2|"
+        );
+        assert_eq!(
+            got[0].object,
+            Object::Table {
+                align: vec![Align::Left, Align::Center, Align::Right],
+                rows: vec![
+                    vec!["A".into(), "B".into(), "y".into()],
+                    vec!["1".into(), "a|b".into(), "c".into()],
+                    vec!["2".into(), String::new(), String::new()],
+                ],
+            }
+        );
+        assert_eq!(got[0].hidden.len(), 3);
+        assert_eq!(
+            got[1].object,
+            Object::Drawing {
+                target: "Plan.excalidraw".into(),
+                width: Some(200)
+            }
+        );
+        let note = "---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n## Drawing\n```json\n{\"elements\":[]}\n```\n";
+        let got = objects(note);
+        assert_eq!(got.len(), 1);
+        assert_eq!(&note[got[0].range.clone()], "```json");
+        assert_eq!(
+            got[0].object,
+            Object::Scene {
+                source: "json\n{\"elements\":[]}".into()
+            }
         );
     }
 

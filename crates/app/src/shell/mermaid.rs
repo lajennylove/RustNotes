@@ -13,6 +13,7 @@ use gpui_component::text::{
     MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
 };
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -52,6 +53,72 @@ pub(super) fn for_editor(source: &str, cx: &mut App) -> Result<Option<(Arc<Image
         } => Ok(Some((image, width, height))),
         Diagram::Pending => Ok(None),
         Diagram::Failed(_) => Err(()),
+    }
+}
+
+/// An Excalidraw drawing for the editor, from its block source (`kind`,
+/// a line break, the data); same results as [`for_editor`].
+#[allow(clippy::type_complexity)]
+pub(super) fn scene_for_editor(
+    source: &str,
+    cx: &mut App,
+) -> Result<Option<(Arc<Image>, f32, f32)>, ()> {
+    let look = super::theme::diagram_look(cx);
+    match diagram(true, source, look, cx) {
+        Diagram::Ready {
+            image,
+            width,
+            height,
+        } => Ok(Some((image, width, height))),
+        Diagram::Pending => Ok(None),
+        Diagram::Failed(_) => Err(()),
+    }
+}
+
+/// Drawing files' block sources, read on the background executor, per vault
+/// generation (so an edited drawing is read again): `None` while reading,
+/// `Some(None)` if the file holds no drawing.
+type Sources = HashMap<(PathBuf, u64), Option<Option<String>>>;
+static SOURCES: LazyLock<Mutex<Sources>> = LazyLock::new(Default::default);
+
+/// The drawing in an Excalidraw file for the editor; same results as
+/// [`for_editor`]. The file is read in the background first.
+#[allow(clippy::type_complexity)]
+pub(super) fn drawing_file_for_editor(
+    path: &Path,
+    generation: u64,
+    cx: &mut App,
+) -> Result<Option<(Arc<Image>, f32, f32)>, ()> {
+    let key = (path.to_path_buf(), generation);
+    let known = {
+        let mut sources = SOURCES.lock().unwrap();
+        let known = sources.get(&key).cloned();
+        if known.is_none() {
+            sources.retain(|(_, g), _| *g == generation);
+            sources.insert(key.clone(), None);
+        }
+        known
+    };
+    match known {
+        Some(Some(Some(source))) => scene_for_editor(&source, cx),
+        Some(Some(None)) => Err(()),
+        Some(None) => Ok(None),
+        None => {
+            let task = cx.background_spawn(async move {
+                let text = std::fs::read_to_string(&key.0).ok()?;
+                let (kind, data) = app_core::reading::excalidraw_drawing(&text)?;
+                Some(format!("{kind}\n{data}"))
+            });
+            let key = (path.to_path_buf(), generation);
+            cx.spawn(async move |cx| {
+                let source = task.await;
+                SOURCES.lock().unwrap().insert(key, Some(source));
+                FINISHED.fetch_add(1, Ordering::Relaxed);
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+            Ok(None)
+        }
     }
 }
 
