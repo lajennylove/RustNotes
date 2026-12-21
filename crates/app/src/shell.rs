@@ -5,7 +5,9 @@ mod bookmarks;
 mod canvas;
 mod drag;
 mod files;
+mod graphview;
 mod math;
+mod menu;
 mod mermaid;
 mod nav;
 mod panes;
@@ -180,6 +182,7 @@ pub struct Shell {
     status: Option<SharedString>,
     sidebar: bool,
     right: panes::RightSidebar,
+    graphs: graphview::Graphs,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -320,6 +323,7 @@ impl Shell {
             status: warning.map(Into::into),
             sidebar: true,
             right: Default::default(),
+            graphs: Default::default(),
             notes,
             _subscriptions: subscriptions,
         };
@@ -721,6 +725,8 @@ impl Shell {
             }
             "app:toggle-left-sidebar" => self.sidebar = !self.sidebar,
             "app:toggle-right-sidebar" => self.right.shown = !self.right.shown,
+            "graph:open" => self.open_graph(cx),
+            "graph:open-local" => self.open_local_graph(cx),
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
             "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
@@ -986,32 +992,27 @@ impl Shell {
 
     // -- Rendering ---------------------------------------------------------
 
+    /// Shows a left sidebar panel (from the ☰ menu).
+    fn show_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar = true;
+        match side {
+            Side::Search => self.open_search(window, cx),
+            Side::Bookmarks => self.run_command("bookmarks:open", window, cx),
+            Side::Files => {
+                self.side = Side::Files;
+                cx.notify();
+            }
+        }
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.render_app_menu(cx);
         let theme = cx.theme();
-        let tab = |id: &'static str, label: &'static str, side: Side| {
-            let active = self.side == side;
-            div()
-                .id(id)
-                .px_3()
-                .py_1()
-                .text_sm()
-                .rounded_sm()
-                .when(active, |d| d.bg(theme.secondary))
-                .when(!active, |d| d.text_color(theme.muted_foreground))
-                .child(label)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                        if side == Side::Search {
-                            this.open_search(window, cx);
-                        } else if side == Side::Bookmarks {
-                            this.run_command("bookmarks:open", window, cx);
-                        } else {
-                            this.side = side;
-                            cx.notify();
-                        }
-                    }),
-                )
+        // The panel shown is picked from the ☰ menu; the header names it.
+        let title = match self.side {
+            Side::Files => "Files",
+            Side::Search => "Search",
+            Side::Bookmarks => "Bookmarks",
         };
         let header = div()
             .flex()
@@ -1019,9 +1020,8 @@ impl Shell {
             .gap_1()
             .px_2()
             .py_1()
-            .child(tab("side-files", "Files", Side::Files))
-            .child(tab("side-search", "Search", Side::Search))
-            .child(tab("side-bookmarks", "Bookmarks", Side::Bookmarks))
+            .child(menu)
+            .child(div().px_1().text_sm().child(title))
             .child(div().flex_1())
             .when(self.side == Side::Files, |d| {
                 d.child(
@@ -1103,6 +1103,15 @@ impl Shell {
             .filter(|p| self.docs.contains_key(*p))
             .map(|p| self.render_reading_view(p, cx));
         let toolbar = self.render_toolbar(index, cx);
+        // The menu sits at the top left: in the sidebar, or here when the
+        // sidebar is hidden.
+        let menu = (index == 0 && !self.sidebar).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .px_1()
+                .child(self.render_app_menu(cx))
+        });
         let theme = cx.theme();
         let focused = index == self.workspace.active_pane;
         let tabs = pane.tabs.iter().enumerate().map(|(t, tab)| {
@@ -1112,12 +1121,12 @@ impl Shell {
                 .as_deref()
                 .and_then(|p| self.docs.get(p))
                 .is_some_and(|o| o.doc.is_dirty());
-            let title = tab
-                .path
-                .as_deref()
-                .map(file_name)
-                .unwrap_or("New tab")
-                .to_string();
+            let title = match tab.path.as_deref() {
+                Some(p) => file_name(p),
+                None if tab.graph => "Graph view",
+                None => "New tab",
+            }
+            .to_string();
             let dragged = drag::DraggedTab {
                 pane: index,
                 tab: t,
@@ -1215,6 +1224,13 @@ impl Shell {
                     )
             });
         let body = match pane.active_tab().and_then(|t| t.path.as_deref()) {
+            None if canvas_view.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(canvas_view)
+                .into_any_element(),
             Some(_) if canvas_view.is_some() => div()
                 .flex_1()
                 .min_h_0()
@@ -1281,6 +1297,7 @@ impl Shell {
                     .bg(theme.tab_bar)
                     .border_b_1()
                     .border_color(if focused { theme.ring } else { theme.border })
+                    .children(menu)
                     .children(tabs)
                     // The empty end of the bar: drop a tab there to put it last.
                     .child(
@@ -1496,11 +1513,14 @@ impl Render for Shell {
             .then(|| self.render_right_sidebar(cx).into_any_element());
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| {
-                let canvas_view = self.workspace.panes[i]
-                    .active_tab()
-                    .and_then(|t| t.path.clone())
-                    .filter(|p| self.canvases.contains_key(p))
-                    .map(|p| self.render_canvas(&p, cx));
+                let tab = self.workspace.panes[i].active_tab();
+                let canvas_view = if tab.is_some_and(|t| t.graph) {
+                    Some(self.render_graph(graphview::Which::Global, cx))
+                } else {
+                    tab.and_then(|t| t.path.clone())
+                        .filter(|p| self.canvases.contains_key(p))
+                        .map(|p| self.render_canvas(&p, cx))
+                };
                 self.render_pane(i, canvas_view, cx).into_any_element()
             })
             .collect();

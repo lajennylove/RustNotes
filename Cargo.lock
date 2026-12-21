@@ -211,6 +211,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "graph",
  "jiff 0.2.46",
  "live",
  "lsp-types",
@@ -2927,6 +2928,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
  "smallvec",
+]
+
+[[package]]
+name = "graph"
+version = "0.1.0"
+dependencies = [
+ "ofm",
+ "resolve",
+ "search",
+ "serde_json",
 ]
 
 [[package]]

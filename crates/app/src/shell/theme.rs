@@ -24,6 +24,13 @@ fn settings_path() -> Option<PathBuf> {
     app_core::session::default_state_dir().map(|d| settings::settings_file(&d))
 }
 
+/// The saved theme choice (`None`: follow the system).
+pub(super) fn saved_theme() -> Option<String> {
+    settings_path()
+        .map(|f| Settings::load(&f))
+        .and_then(|s| s.theme().map(str::to_string))
+}
+
 /// Registers the built-in themes and applies the saved choice.
 pub fn init(cx: &mut App) {
     if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(CATPPUCCIN) {

@@ -25,6 +25,7 @@ pub(super) enum Pane {
     Outline,
     Backlinks,
     Links,
+    Graph,
 }
 
 impl Pane {
@@ -33,18 +34,26 @@ impl Pane {
             Pane::Outline => "outline",
             Pane::Backlinks => "backlinks",
             Pane::Links => "links",
+            Pane::Graph => "graph",
         }
     }
 
     pub(super) fn from_name(name: &str) -> Option<Self> {
-        [Pane::Outline, Pane::Backlinks, Pane::Links]
+        [Pane::Outline, Pane::Backlinks, Pane::Links, Pane::Graph]
             .into_iter()
             .find(|p| p.name() == name)
     }
 }
 
 /// Parsed notes by path, with the etag they were parsed at.
-type Parsed = HashMap<String, (String, Arc<Note>)>;
+pub(super) type Parsed = HashMap<String, (String, Arc<Note>)>;
+
+impl RightSidebar {
+    /// The shared parse cache (the graph reuses it).
+    pub(super) fn parsed(&self) -> Arc<Mutex<Parsed>> {
+        self.parsed.clone()
+    }
+}
 
 pub(super) struct RightSidebar {
     pub(super) shown: bool,
@@ -172,10 +181,12 @@ impl Shell {
         let pane = self.right.pane;
         let body: AnyElement = match (pane, &active) {
             (_, None) => self.empty("No note is open.", cx),
+            (Pane::Graph, Some(_)) => self.render_graph(super::graphview::Which::Local, cx),
             (Pane::Outline, Some((path, doc))) => self.render_outline(path, doc, cx),
             (Pane::Links, Some((path, doc))) => self.render_links(path, doc, cx),
             (Pane::Backlinks, Some((path, _))) => self.render_backlinks(path, cx),
         };
+        let mut graph_body = Some(body);
         let theme = cx.theme();
         let tab = |id: &'static str, label: &'static str, which: Pane| {
             let on = pane == which;
@@ -211,18 +222,24 @@ impl Shell {
                     .py_1()
                     .child(tab("pane-outline", "Outline", Pane::Outline))
                     .child(tab("pane-backlinks", "Backlinks", Pane::Backlinks))
-                    .child(tab("pane-links", "Links", Pane::Links)),
+                    .child(tab("pane-links", "Links", Pane::Links))
+                    .child(tab("pane-graph", "Graph", Pane::Graph)),
             )
-            .child(
-                div()
-                    .id("right-pane-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_4()
-                    .child(body),
-            )
+            .when(pane == Pane::Graph, |d| {
+                d.child(div().flex_1().min_h_0().child(graph_body.take().unwrap()))
+            })
+            .when(pane != Pane::Graph, |d| {
+                d.child(
+                    div()
+                        .id("right-pane-body")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px_2()
+                        .pb_4()
+                        .child(graph_body.take().unwrap()),
+                )
+            })
     }
 
     fn empty(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
@@ -389,7 +406,7 @@ impl Shell {
 }
 
 /// Every Markdown note, parsed, reusing the parses of unchanged notes.
-fn parse_all(live: &live::LiveVault, parsed: &Mutex<Parsed>) -> Vec<Arc<Note>> {
+pub(super) fn parse_all(live: &live::LiveVault, parsed: &Mutex<Parsed>) -> Vec<Arc<Note>> {
     let files = live.markdown_under("");
     let known = parsed.lock().unwrap().clone();
     let notes: Vec<(String, String, Arc<Note>)> = files

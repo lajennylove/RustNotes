@@ -12,6 +12,8 @@ pub struct Tab {
     /// Reading view instead of the editor (Obsidian's "preview" mode). Kept
     /// when the tab navigates to another note.
     pub reading: bool,
+    /// Shows the vault's graph (Obsidian's "Graph view"); `path` is `None`.
+    pub graph: bool,
     back: Vec<String>,
     forward: Vec<String>,
 }
@@ -87,7 +89,8 @@ impl Workspace {
             pane.tabs.push(Tab::default());
             pane.active = 0;
         }
-        if pane.tabs[pane.active].pinned {
+        // A pinned tab, or the graph, stays: the note opens beside it.
+        if pane.tabs[pane.active].pinned || pane.tabs[pane.active].graph {
             return self.open_in_new_tab(path);
         }
         let active = pane.active;
@@ -115,6 +118,30 @@ impl Workspace {
             },
         );
         pane.active = at;
+    }
+
+    /// Shows the graph: focuses this pane's graph tab, or opens one after
+    /// the active tab.
+    pub fn open_graph(&mut self) {
+        let pane = self.pane_mut();
+        if let Some(i) = pane.tabs.iter().position(|t| t.graph) {
+            pane.active = i;
+            return;
+        }
+        let at = (pane.active + 1).min(pane.tabs.len());
+        pane.tabs.insert(
+            at,
+            Tab {
+                graph: true,
+                ..Tab::default()
+            },
+        );
+        pane.active = at;
+    }
+
+    /// Whether the active tab shows the graph.
+    pub fn graph_active(&self) -> bool {
+        self.pane().active_tab().is_some_and(|t| t.graph)
     }
 
     pub fn new_tab(&mut self) {
@@ -207,6 +234,7 @@ impl Workspace {
                 "active": p.active,
                 "tabs": p.tabs.iter().map(|t| serde_json::json!({
                     "path": t.path, "pinned": t.pinned, "reading": t.reading,
+                    "graph": t.graph,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
@@ -228,10 +256,12 @@ impl Workspace {
                     }
                     continue;
                 }
+                let graph = path.is_none() && t["graph"].as_bool().unwrap_or(false);
                 tabs.push(Tab {
                     path,
                     pinned: t["pinned"].as_bool().unwrap_or(false),
                     reading: t["reading"].as_bool().unwrap_or(false),
+                    graph,
                     ..Tab::default()
                 });
             }
@@ -491,5 +521,21 @@ mod tests {
         assert_eq!(w.panes[0].tabs[0].path.as_deref(), Some("a.md"));
         w.close_active_tab(); // closes pane 1
         assert_eq!((w.panes.len(), w.active_pane), (1, 0));
+    }
+
+    #[test]
+    fn graph_tab_opens_once_keeps_notes_beside_it_and_is_saved() {
+        let mut w = Workspace::default();
+        w.open("A.md");
+        w.open_graph();
+        assert!(w.graph_active());
+        assert_eq!(w.active_path(), None);
+        w.open("B.md");
+        assert_eq!(w.pane().tabs.len(), 3, "the note opened in a new tab");
+        w.open_graph();
+        assert!(w.graph_active());
+        assert_eq!(w.pane().tabs.len(), 3);
+        let back = Workspace::restore(&w.snapshot(), |_| true);
+        assert_eq!(back.pane().tabs.iter().filter(|t| t.graph).count(), 1);
     }
 }

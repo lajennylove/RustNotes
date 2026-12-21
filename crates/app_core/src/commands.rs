@@ -164,6 +164,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "graph:open",
+        name: "Graph view: Open graph view",
+        default_keys: &[(&["Mod"], "G")],
+    },
+    Command {
+        id: "graph:open-local",
+        name: "Graph view: Open local graph",
+        default_keys: &[],
+    },
+    Command {
         id: "outline:open",
         name: "Outline: Show outline",
         default_keys: &[],
