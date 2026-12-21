@@ -582,13 +582,16 @@ mod tests {
             Forces::from_settings(&Settings::default()),
             |_| None,
         ));
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // About 300 frames of 16 ms; shared CI machines (macOS especially)
+        // oversleep a lot, so the limits are generous.
+        let deadline = Instant::now() + Duration::from_secs(120);
         while r.is_running() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!r.is_running(), "settles");
         r.drag(3, [500.0, 500.0]);
         let g0 = r.generation();
+        let deadline = Instant::now() + Duration::from_secs(30);
         while r.generation() < g0 + 3 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }

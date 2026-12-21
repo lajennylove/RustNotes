@@ -5,7 +5,7 @@ name: Release packages
 # the installers and `latest.json` for the auto-updater (crates/update).
 # Auto-update: the variable MINISIGN_PUBLIC_KEY (the base64 line of
 # minisign.pub) is built into the app, and the secret MINISIGN_SECRET_KEY
-# (the whole minisign.key, made with `minisign -G -W`) signs latest.json.
+# (the whole minisign.key, made with `minisign -G -E -W`, Ed25519) signs latest.json.
 # Without them the app only announces new releases and links to them.
 # Signing runs only when its secrets are set:
 #   Windows: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
@@ -142,9 +142,14 @@ jobs:
           KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         if: env.HAS_MINISIGN == 'true'
         run: |
-          sudo apt-get update && sudo apt-get install -y minisign
+          # The official build, pinned and checked (Ubuntu's package is older).
+          curl -fsSL -o "$RUNNER_TEMP/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
+          minisign="$RUNNER_TEMP/minisign-linux/x86_64/minisign"
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/minisign.key"
-          minisign -S -s "$RUNNER_TEMP/minisign.key" -m latest.json -t "RustNotes ${{ github.ref_name }}"
+          "$minisign" -S -s "$RUNNER_TEMP/minisign.key" -x latest.json.minisig -m latest.json -t "RustNotes ${{ github.ref_name }}"
           rm "$RUNNER_TEMP/minisign.key"
       - name: Release
         env:
