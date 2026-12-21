@@ -1,51 +1,39 @@
-//! RustNotes desktop app: `rustnotes-app <path-to-vault>`.
+//! RustNotes desktop app: `rustnotes-app [path-to-vault]`.
 //!
-//! The UI is a thin GPUI shell over `app_core` (documents, workspace,
-//! commands, hotkeys) and the core crates. Editing uses gpui-component's
-//! code editor (Apache-2.0) with Markdown highlighting.
+//! Without a path it reopens the vault used last, or shows the vault
+//! manager. The UI is a thin GPUI shell over `app_core` (documents,
+//! workspace, commands, hotkeys) and the core crates. Editing uses
+//! gpui-component's code editor (Apache-2.0) with Markdown highlighting.
 
+mod manager;
 mod shell;
+mod windows;
 
-use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui::App;
 use std::path::PathBuf;
 
 fn main() {
-    let Some(path) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: rustnotes-app <path-to-vault>");
-        std::process::exit(2);
-    };
-    let vault = match vault::Vault::open(&path) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("cannot open vault {}: {e}", path.display());
-            std::process::exit(1);
+    let arg = std::env::args().nth(1).map(PathBuf::from);
+    let app = gpui_platform::application();
+    // macOS keeps the app running with no windows: clicking its Dock icon
+    // then shows the vault manager.
+    app.on_reopen(|cx: &mut App| {
+        if cx.windows().is_empty() {
+            windows::open_manager(None, cx);
         }
-    };
-
-    gpui_platform::application().run(move |cx: &mut App| {
+    });
+    app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         shell::theme::init(cx);
-        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-        let title = vault
-            .root()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "RustNotes".into());
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(format!("{title} - RustNotes").into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+        windows::init(cx);
+        let target = arg.or_else(|| windows::known().last_vault().filter(|p| p.is_dir()));
+        match target {
+            Some(path) => match windows::open_vault(&path, cx) {
+                Ok(task) => task.detach(),
+                Err(e) => windows::open_manager(Some(e), cx),
             },
-            move |window, cx| {
-                let view = cx.new(|cx| shell::Shell::new(vault, window, cx));
-                cx.new(|cx| gpui_component::Root::new(view, window, cx))
-            },
-        )
-        .detach_and_log_err(cx);
+            None => windows::open_manager(None, cx),
+        }
         cx.activate(true);
     });
 }

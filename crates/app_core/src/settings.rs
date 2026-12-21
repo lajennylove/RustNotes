@@ -1,4 +1,4 @@
-//! App-wide settings (theme now, the vault list next), kept in
+//! App-wide settings (theme, the vault list in `vaults`), kept in
 //! `settings.json` in the OS state folder (`session::default_state_dir`),
 //! never inside a vault. Keys this version does not know are kept.
 
@@ -31,6 +31,14 @@ impl Settings {
         std::fs::read_to_string(file)
             .map(|t| Settings::parse(&t))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn data(&self) -> &Map<String, Value> {
+        &self.data
+    }
+
+    pub(crate) fn data_mut(&mut self) -> &mut Map<String, Value> {
+        &mut self.data
     }
 
     /// The chosen theme's name; `None` follows the system appearance.

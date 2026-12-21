@@ -139,6 +139,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "app:open-vault",
+        name: "Open another vault",
+        default_keys: &[],
+    },
+    Command {
         id: "theme:switch",
         name: "Change theme",
         default_keys: &[],

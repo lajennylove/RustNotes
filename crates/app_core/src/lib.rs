@@ -19,4 +19,5 @@ pub mod settings;
 pub mod styling;
 pub mod templates;
 pub mod tree;
+pub mod vaults;
 pub mod workspace;

@@ -733,6 +733,7 @@ impl Shell {
             "daily-notes:goto-next" => self.open_daily(Some(true), window, cx),
             "insert-template" => self.open_template_picker(window, cx),
             "theme:switch" => self.open_theme_picker(window, cx),
+            "app:open-vault" => crate::windows::open_manager(None, cx),
             "insert-current-date" => self.insert_now(false, window, cx),
             "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
@@ -1045,6 +1046,35 @@ impl Shell {
             Side::Bookmarks => self.render_bookmarks(cx),
         };
         let theme = cx.theme();
+        // The vault switcher, as in Obsidian: the vault's name at the bottom.
+        let switcher = div()
+            .id("vault-switcher")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.secondary))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(app_core::vaults::name(self.vault.root())),
+            )
+            .child(div().text_color(theme.muted_foreground).child("⇅"))
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Manage vaults").build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                    this.run_command("app:open-vault", window, cx)
+                }),
+            );
         div()
             .w(px(260.))
             .h_full()
@@ -1054,7 +1084,8 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .child(header)
-            .child(body)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(switcher)
     }
 
     fn render_pane(
