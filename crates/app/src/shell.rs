@@ -19,6 +19,7 @@ mod reading;
 mod recovery;
 mod search;
 mod shortcuts;
+mod slash;
 mod styling;
 pub mod theme;
 mod toolbar;
@@ -99,6 +100,11 @@ enum Overlay {
     Recovery {
         path: String,
     },
+    /// Commands for a `/` typed at byte `at` of note `path`.
+    Slash {
+        path: String,
+        at: usize,
+    },
     /// File-explorer context menu at a window position.
     Menu {
         x: f32,
@@ -144,6 +150,12 @@ enum Pick {
     Restore {
         path: String,
         ms: i64,
+    },
+    /// Runs a command picked after typing `/`, removing the `/` first.
+    Slash {
+        path: String,
+        at: usize,
+        id: &'static str,
     },
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
@@ -409,14 +421,19 @@ impl Shell {
         let subscription = cx.subscribe_in(
             &editor,
             window,
-            move |this: &mut Self, editor, event: &InputEvent, _window, cx| {
+            move |this: &mut Self, editor, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = editor.read(cx).value().to_string();
                     // Looked up by editor, so renames need no bookkeeping here.
                     if let Some(open) = this.docs.values_mut().find(|o| &o.editor == editor) {
+                        let slash = slash::typed_at(open.doc.text(), &value);
                         open.doc.set_text(value);
                         open.last_edit = Some(Instant::now());
                         open.restyle = true;
+                        let path = open.doc.path().to_string();
+                        if let Some(at) = slash {
+                            this.slash_typed(path, at, window, cx);
+                        }
                         cx.notify();
                     }
                 }
@@ -892,6 +909,7 @@ impl Shell {
             Overlay::Template => ("Find a template…", String::new()),
             Overlay::Theme => ("Choose a theme…", String::new()),
             Overlay::Recovery { .. } => ("Snapshots, newest first…", String::new()),
+            Overlay::Slash { .. } => ("Run a command…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
                 // Notes hide `.md`; other files show their extension.
@@ -1029,37 +1047,52 @@ impl Shell {
                 }
                 picks
             }
-            Some(Overlay::Palette) => {
-                let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
-                let order: Vec<usize> = if query.trim().is_empty() {
-                    (0..COMMANDS.len()).collect()
-                } else {
-                    fuzzy::rank(&query, &names, OVERLAY_RESULTS)
-                        .into_iter()
-                        .map(|(i, _)| i)
-                        .collect()
-                };
-                order
-                    .into_iter()
-                    .map(|i| {
-                        let c = &COMMANDS[i];
-                        let keys: Vec<String> = self
-                            .keymap
-                            .hotkeys(c.id)
-                            .iter()
-                            .map(|h| h.label(cfg!(target_os = "macos")))
-                            .collect();
-                        let label = if keys.is_empty() {
-                            c.name.to_string()
-                        } else {
-                            format!("{}    {}", c.name, keys.join(", "))
-                        };
-                        (label.into(), Pick::Command(c.id))
-                    })
-                    .collect()
+            Some(Overlay::Slash { path, at }) => {
+                let (path, at) = (path.clone(), *at);
+                self.command_picks(&query, |id| Pick::Slash {
+                    path: path.clone(),
+                    at,
+                    id,
+                })
             }
+            Some(Overlay::Palette) => self.command_picks(&query, Pick::Command),
         };
         cx.notify();
+    }
+
+    /// Commands ranked for `query`, each as `wrap(id)`.
+    fn command_picks(
+        &self,
+        query: &str,
+        wrap: impl Fn(&'static str) -> Pick,
+    ) -> Vec<(SharedString, Pick)> {
+        let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        let order: Vec<usize> = if query.trim().is_empty() {
+            (0..COMMANDS.len()).collect()
+        } else {
+            fuzzy::rank(query, &names, OVERLAY_RESULTS)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect()
+        };
+        order
+            .into_iter()
+            .map(|i| {
+                let c = &COMMANDS[i];
+                let keys: Vec<String> = self
+                    .keymap
+                    .hotkeys(c.id)
+                    .iter()
+                    .map(|h| h.label(cfg!(target_os = "macos")))
+                    .collect();
+                let label = if keys.is_empty() {
+                    c.name.to_string()
+                } else {
+                    format!("{}    {}", c.name, keys.join(", "))
+                };
+                (label.into(), wrap(c.id))
+            })
+            .collect()
     }
 
     fn choose(&mut self, index: usize, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1072,6 +1105,7 @@ impl Shell {
             Pick::InsertTemplate(t) => self.insert_template(&t, window, cx),
             Pick::Theme(name) => self.choose_theme(name, cx),
             Pick::Restore { path, ms } => self.restore_snapshot(&path, ms, window, cx),
+            Pick::Slash { path, at, id } => self.run_slash(&path, at, id, window, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => {
                 let folder = self.new_note_folder();

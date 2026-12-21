@@ -147,6 +147,17 @@ impl AppSettings {
     }
 }
 
+/// Whether core plugin `id` (e.g. `slash-command`) is on in
+/// `.obsidian/core-plugins.json`: an object of `id: bool` (current
+/// Obsidian) or a list of enabled ids (older versions).
+pub fn core_plugin_enabled(json: &str, id: &str) -> bool {
+    match serde_json::from_str::<Value>(json) {
+        Ok(Value::Object(m)) => m.get(id).and_then(Value::as_bool).unwrap_or(false),
+        Ok(Value::Array(a)) => a.iter().any(|v| v.as_str() == Some(id)),
+        _ => false,
+    }
+}
+
 /// Obsidian's name for a pasted image: `Pasted image YYYYMMDDHHmmss.ext`.
 pub fn pasted_image_name(now: jiff::civil::DateTime, ext: &str) -> String {
     format!("Pasted image {}.{ext}", now.strftime("%Y%m%d%H%M%S"))
@@ -199,6 +210,19 @@ mod tests {
             AppSettings::parse(r#"{"newFileLocation":"current"}"#).new_note_folder(Some("A/B.md")),
             "A"
         );
+        assert!(core_plugin_enabled(
+            r#"{"slash-command":true}"#,
+            "slash-command"
+        ));
+        assert!(!core_plugin_enabled(
+            r#"{"slash-command":false}"#,
+            "slash-command"
+        ));
+        assert!(core_plugin_enabled(
+            r#"["outline","slash-command"]"#,
+            "slash-command"
+        ));
+        assert!(!core_plugin_enabled("", "slash-command"));
         let now = jiff::civil::date(2024, 3, 9).at(14, 5, 7, 0);
         assert_eq!(
             pasted_image_name(now, "png"),
