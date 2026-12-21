@@ -23,7 +23,8 @@ pub(super) static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     let mut ext = MarkdownExtensions::default()
         .plugin(super::math::DisplayMath)
         .plugin(super::math::InlineMath)
-        .plugin(super::mermaid::Mermaid);
+        .plugin(super::mermaid::Mermaid)
+        .plugin(super::media::Media);
     for names in reading::CALLOUT_KINDS {
         let kind = names[0];
         ext = ext.block_surface(kind, move |_, cx| {

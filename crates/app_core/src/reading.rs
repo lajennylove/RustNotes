@@ -467,6 +467,13 @@ fn link_markdown(
         return format!("{title}\n\n{}", base(&yaml, sub, source).trim_end());
     }
     if !lower.ends_with(".md") {
+        // A PDF, audio or video file alone on its line: the app draws it
+        // (pages, a player, a card) from a `rn-media` block.
+        if let Some(kind) = media_kind(&path)
+            && alone_on_line(text, link)
+        {
+            return format!("````rn-media\n{kind}\n{path}\n{}\n````", sub.unwrap_or(""));
+        }
         let name = escape(resolve::basename(&path));
         let link = format!("[{name}](<{}>)", file_url(&path, None));
         return match attachment_kind(&path) {
@@ -635,6 +642,33 @@ pub fn fenced_blocks(text: &str, lang: &str) -> Vec<(Range<usize>, String)> {
 
 /// What an embedded file is, for the label in front of its link: the reading
 /// view cannot play or page through it, so a click opens it in the system app.
+/// `pdf`, `audio` or `video` for files the app shows in place.
+pub fn media_kind(path: &str) -> Option<&'static str> {
+    Some(match attachment_kind(path)? {
+        "PDF" => "pdf",
+        "Audio" => "audio",
+        _ => "video",
+    })
+}
+
+/// A `rn-media` block's lines: kind, vault path, subpath (`page=3`), if
+/// `block` is one.
+pub fn media_block(block: &str) -> Option<(&str, &str, &str)> {
+    let mut lines = block.lines();
+    let kind = lines.next()?;
+    let path = lines.next()?;
+    Some((kind, path, lines.next().unwrap_or("")))
+}
+
+/// The first page a PDF embed shows (`#page=3`), 0-based.
+pub fn pdf_start_page(subpath: &str) -> usize {
+    subpath
+        .split('&')
+        .find_map(|p| p.strip_prefix("page="))
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .map_or(0, |n| n.saturating_sub(1))
+}
+
 fn attachment_kind(path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
@@ -1007,6 +1041,28 @@ mod tests {
             "**PDF** [doc.pdf](<rn:file/doc.pdf>) **Audio** [talk.mp3](<rn:file/talk.mp3>) \
              [data.csv](<rn:file/data.csv>)"
         );
+    }
+
+    #[test]
+    fn media_alone_on_a_line_becomes_a_block() {
+        let table = LinkTable::new(["A.md", "doc.pdf", "talk.mp3", "clip.mp4"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let r = render(
+            "![[doc.pdf#page=3]]\n![[talk.mp3]]\n![[clip.mp4]]\n",
+            "A.md",
+            &cx,
+        );
+        assert_eq!(
+            r.markdown,
+            "````rn-media\npdf\ndoc.pdf\npage=3\n````\n````rn-media\naudio\ntalk.mp3\n\n````\n````rn-media\nvideo\nclip.mp4\n\n````\n"
+        );
+        assert_eq!(
+            media_block("pdf\ndoc.pdf\npage=3"),
+            Some(("pdf", "doc.pdf", "page=3"))
+        );
+        assert_eq!(pdf_start_page("page=3"), 2);
+        assert_eq!(pdf_start_page(""), 0);
     }
 
     #[test]

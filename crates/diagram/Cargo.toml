@@ -7,6 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# PDF pages to images (pure Rust; Apache-2.0 OR MIT).
+hayro = "0.10"
 # Mermaid in Rust (MIT OR Apache-2.0). Default features only: they leave out
 # the EPL-2.0 ELK layout (never enable `layout-elk` or
 # `layout-mermaid-legacy`). Its CSS parsing pulls in Servo's cssparser,

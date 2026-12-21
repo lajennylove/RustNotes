@@ -438,6 +438,14 @@ pub enum Object {
     /// An embedded Excalidraw drawing (`![[Drawing.excalidraw]]`), with the
     /// width asked for, if any.
     Drawing { target: String, width: Option<u32> },
+    /// A PDF, audio or video embed alone on its line: `kind` is `pdf`,
+    /// `audio` or `video` ([`crate::reading::media_kind`]); `subpath` is
+    /// what follows `#` (`page=3`).
+    Media {
+        kind: &'static str,
+        target: String,
+        subpath: String,
+    },
     /// A table: the header row first, then the body rows, with each column's
     /// alignment. Cells hold the text shown (markup hidden).
     Table {
@@ -509,6 +517,24 @@ pub fn objects(text: &str) -> Vec<Placed> {
     };
     let mut out = Vec::new();
     for link in ofm::parse(text).links {
+        if let Some(kind) = crate::reading::media_kind(&link.target)
+            && link.embed
+            && alone(&link.range)
+            && !hidden_by(&link.range)
+        {
+            out.push(Placed {
+                object: Object::Media {
+                    kind,
+                    target: link.target.clone(),
+                    subpath: link.subpath.clone().unwrap_or_default(),
+                },
+                hidden: Vec::new(),
+                block: line_of(link.range.start),
+                alone: true,
+                range: link.range.clone(),
+            });
+            continue;
+        }
         let drawing = is_drawing_path(&link.target);
         if !link.embed || !(drawing || is_image_path(&link.target)) || hidden_by(&link.range) {
             continue;
@@ -1022,6 +1048,27 @@ mod tests {
                 ("`", "`code`"),
                 ("==", "==hi=="),
                 ("==", "==hi=="),
+            ]
+        );
+    }
+
+    #[test]
+    fn media_embeds_alone_are_objects() {
+        let t = "![[a.pdf#page=2]]\n![[b.mp3]]\nsee ![[c.mp4]]\n";
+        let got: Vec<Object> = objects(t).into_iter().map(|p| p.object).collect();
+        assert_eq!(
+            got,
+            [
+                Object::Media {
+                    kind: "pdf",
+                    target: "a.pdf".into(),
+                    subpath: "page=2".into()
+                },
+                Object::Media {
+                    kind: "audio",
+                    target: "b.mp3".into(),
+                    subpath: String::new()
+                },
             ]
         );
     }

@@ -56,7 +56,7 @@ Version: $version
 Section: editors
 Priority: optional
 Architecture: $debarch
-Depends: libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6
+Depends: libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6, libasound2 | libasound2t64
 Maintainer: RustNotes contributors
 Description: Fast native notes app for Obsidian vaults
  Opens Obsidian vaults unchanged and includes an MCP server (rustnotes mcp).

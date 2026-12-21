@@ -11,6 +11,7 @@ mod files;
 mod graphview;
 mod live_preview;
 mod math;
+mod media;
 mod menu;
 mod mermaid;
 mod nav;
@@ -298,6 +299,7 @@ fn file_name(path: &str) -> &str {
 
 impl Shell {
     pub fn new(vault: vault::Vault, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        media::set_root(window, vault.root());
         let vault = Arc::new(vault);
         let source_mode = app_core::appsettings::AppSettings::load(vault.root()).source_mode;
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();

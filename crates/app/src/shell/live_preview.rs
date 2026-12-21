@@ -18,7 +18,7 @@
 //! symbol (and name, without a title), the other lines' `> ` coloured bars,
 //! and every row of the callout gets a tinted band (a line decoration).
 
-use super::{Shell, math, mermaid};
+use super::{Shell, math, media, mermaid};
 use app_core::livepreview::{self, Align, Conceal, Object, Placed};
 use gpui::{
     App, Context, Entity, EntityInputHandler as _, IntoElement, ParentElement, Styled, Window, div,
@@ -41,6 +41,15 @@ const LIMIT: usize = 256 * 1024;
 
 /// Widest an image is drawn, in pixels.
 const MAX_IMAGE_WIDTH: f32 = 640.0;
+
+/// A PDF in the editor: a card this wide with a header this tall, showing
+/// the top of its page, at most this tall.
+const PDF_CARD_WIDTH: f32 = 420.0;
+const PDF_HEADER: f32 = 30.0;
+const PDF_PEEK: f32 = 300.0;
+
+/// Widest an audio bar or video card is drawn, in pixels.
+const MEDIA_WIDTH: f32 = 520.0;
 
 /// Widest a diagram is drawn, in pixels (scaled down to fit).
 const MAX_DIAGRAM_WIDTH: f32 = 720.0;
@@ -223,6 +232,27 @@ fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> gpu
         id if id.starts_with("diagram") => render_diagram(id, token, cx),
         id if id.starts_with("table") => render_table(id, token, cx),
         id if id.starts_with("heading") => render_heading(id, token, cx),
+        id if id.starts_with("pdf") => render_pdf(id, token, cx),
+        id if id.starts_with("audio") || id.starts_with("video") => {
+            let mut f = id.splitn(2, SEP);
+            let kind = f.next().unwrap_or_default();
+            let path = std::path::PathBuf::from(f.next().unwrap_or_default());
+            let card = if kind == "audio" && media::is_playable(&path) {
+                media::audio_bar(&path, false, cx)
+            } else if kind == "audio" {
+                media::file_card(&path, "🎵", "opens in the system player", cx)
+            } else {
+                media::file_card(&path, "🎬", "video", cx)
+            };
+            let width = f32::from(token.available_width()).min(MEDIA_WIDTH);
+            div()
+                .w(px(1.))
+                .h(h)
+                .relative()
+                .cursor_pointer()
+                .child(card.absolute().top(px(2.)).left_0().w(px(width)))
+                .into_any_element()
+        }
         id if id.starts_with("image") => render_image(id, h),
         id if id.starts_with("math") => render_math(id, token, cx),
         _ => div().w(px(0.)).h(h).into_any_element(),
@@ -327,6 +357,69 @@ fn render_heading(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::A
                 .truncate()
                 .child(text),
         )
+        .into_any_element()
+}
+
+/// `pdf SEP page SEP pages SEP width SEP height SEP path`: a card with the
+/// file's name and page count over the top of one page.
+fn render_pdf(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
+    let h = token.line_height();
+    let mut f = id.splitn(6, SEP).skip(1);
+    let mut num = || f.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let (page, pages, w, ph) = (num() as usize, num() as usize, num(), num());
+    let path = std::path::PathBuf::from(id.splitn(6, SEP).nth(5).unwrap_or_default());
+    let image = match media::pdf(&path, cx) {
+        media::Pdf::Ready { data, .. } => {
+            match media::pdf_page(&path, &data, page, (media::PAGE_WIDTH * 2.0) as u32, cx) {
+                media::Page::Ready(image) => Some(image),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let theme = cx.theme();
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let detail = if page > 0 {
+        format!("page {} of {pages}", page + 1)
+    } else {
+        format!("{pages} page{}", if pages == 1 { "" } else { "s" })
+    };
+    let card = div()
+        .absolute()
+        .top(px(2.))
+        .left_0()
+        .w(px(w))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .overflow_hidden()
+        .child(
+            div()
+                .h(px(PDF_HEADER))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .child("📄")
+                .child(div().font_weight(gpui::FontWeight::BOLD).child(name))
+                .child(div().text_color(theme.muted_foreground).child(detail)),
+        )
+        .child(
+            div()
+                .h(px(ph.min(PDF_PEEK)))
+                .bg(gpui::white())
+                .overflow_hidden()
+                .when_some(image, |d, image| d.child(img(image).w(px(w)).h(px(ph)))),
+        );
+    div()
+        .w(px(1.))
+        .h(h)
+        .relative()
+        .child(card)
         .into_any_element()
 }
 
@@ -494,7 +587,17 @@ impl Shell {
         let target = editor.downgrade();
         let click = Rc::new(
             move |e: &InlineTokenClickEvent, window: &mut Window, cx: &mut App| {
-                let checked = match e.token().id().as_ref() {
+                let id = e.token().id().to_string();
+                // Media cards act on a click: play or pause, open the video.
+                if let Some(path) = id.strip_prefix(&format!("audio{SEP}")) {
+                    media::toggle_audio(path.into(), cx);
+                    return;
+                }
+                if let Some(path) = id.strip_prefix(&format!("video{SEP}")) {
+                    cx.open_with_system(std::path::Path::new(path));
+                    return;
+                }
+                let checked = match id.as_str() {
                     "task" => false,
                     "done" => true,
                     _ => return,
@@ -560,15 +663,26 @@ impl Shell {
             live.source = text;
             live.applied = None;
         }
-        // A click on an object (image, formula, heading) selects its source:
-        // put the cursor after it instead, which shows that source.
-        if let Some(p) = live.objects.iter().find(|p| p.range == selection) {
+        // A click on a player or video card selects exactly it: it keeps
+        // showing (the click plays, pauses or opens; see `install_live`).
+        let on_card = live.objects.iter().any(|p| {
+            p.range == selection
+                && matches!(&p.object, Object::Media { kind, .. } if *kind != "pdf")
+        });
+        // A click on another object (image, formula, heading) selects its
+        // source: put the cursor after it instead, which shows that source.
+        if let Some(p) = live
+            .objects
+            .iter()
+            .find(|p| p.range == selection)
+            .filter(|_| !on_card)
+        {
             selection = p.range.end..p.range.end;
             editor.update(cx, |e, cx| e.set_selected_range(selection.clone(), cx));
         }
         // A click on a checkbox selects exactly it: nothing is shown as
         // source, or the click would never complete.
-        let on_token = live.conceals.iter().any(|(r, ..)| *r == selection);
+        let on_token = on_card || live.conceals.iter().any(|(r, ..)| *r == selection);
         let near =
             |e: &Range<usize>| !on_token && selection.start <= e.end && e.start <= selection.end;
         // An object alone on its lines shows its source while the selection
@@ -600,7 +714,11 @@ impl Shell {
             .copied()
             .chain(shown_objects.iter().map(|i| i + live.conceals.len()))
             .collect();
-        let key = (enabled, shown, math::finished() + mermaid::finished());
+        let key = (
+            enabled,
+            shown,
+            math::finished() + mermaid::finished() + media::finished(),
+        );
         if live.applied.as_ref() == Some(&key) {
             return;
         }
@@ -710,6 +828,43 @@ impl Shell {
                     }
                     Object::Heading { level, text } => {
                         (format!("heading{SEP}{level}{SEP}{text}"), 0.0, false)
+                    }
+                    Object::Media {
+                        kind,
+                        target,
+                        subpath,
+                    } => {
+                        let Some(path) = app_core::links::resolve_target(&table, target, &note)
+                        else {
+                            continue;
+                        };
+                        let abs = media::absolute(&root, &path);
+                        if *kind != "pdf" {
+                            let id = format!("{kind}{SEP}{}", abs.display());
+                            (id, media::BAR_HEIGHT + 4.0, false)
+                        } else {
+                            let sizes = match media::pdf(&abs, cx) {
+                                media::Pdf::Ready { sizes, .. } => sizes,
+                                media::Pdf::Pending => {
+                                    waiting = true;
+                                    continue;
+                                }
+                                media::Pdf::Failed(_) => continue,
+                            };
+                            let page = app_core::reading::pdf_start_page(subpath)
+                                .min(sizes.len().saturating_sub(1));
+                            let Some(&(pw, ph)) = sizes.get(page) else {
+                                continue;
+                            };
+                            let w = PDF_CARD_WIDTH;
+                            let h = w * ph / pw.max(1.0);
+                            let total = sizes.len();
+                            let id = format!(
+                                "pdf{SEP}{page}{SEP}{total}{SEP}{w}{SEP}{h}{SEP}{}",
+                                abs.display()
+                            );
+                            (id, PDF_HEADER + h.min(PDF_PEEK) + 6.0, false)
+                        }
                     }
                 };
                 let needed = (height / line_height).ceil() as usize;

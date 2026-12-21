@@ -23,6 +23,9 @@ gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
 gpui-base = "=1.0.0"
 # Image sizes from file headers (Live Preview reserves their rows).
 imagesize = "0.15"
+# Audio embeds: MP3 (minimp3), WAV (hound), FLAC (claxon), OGG Vorbis (lewton);
+# no symphonia (MPL-2.0).
+rodio = { version = "0.23", default-features = false, features = ["playback", "minimp3", "hound", "claxon", "lewton"] }
 jiff = "0.2.46"
 live.workspace = true
 math.workspace = true
@@ -51,3 +54,6 @@ embed-resource = "3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
