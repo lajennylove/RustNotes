@@ -9,6 +9,7 @@ mod canvas;
 mod drag;
 mod files;
 mod graphview;
+mod live_preview;
 mod math;
 mod menu;
 mod mermaid;
@@ -67,7 +68,10 @@ struct OpenDoc {
     /// The text or vault changed since it was styled.
     restyle: bool,
     styled_generation: u64,
+    /// Live Preview tokens for this editor ([`live`]).
+    live: live_preview::Live,
     _subscription: Subscription,
+    _live_observer: Subscription,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -250,6 +254,8 @@ pub struct Shell {
     sidebar: bool,
     right: panes::RightSidebar,
     graphs: graphview::Graphs,
+    /// Editors show Source mode instead of Live Preview.
+    source_mode: bool,
     /// Scroll state of stacked panes, by pane index.
     stacks: HashMap<usize, stack::Stack>,
     shortcuts: Option<shortcuts::Shortcuts>,
@@ -291,6 +297,7 @@ fn file_name(path: &str) -> &str {
 impl Shell {
     pub fn new(vault: vault::Vault, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vault = Arc::new(vault);
+        let source_mode = app_core::appsettings::AppSettings::load(vault.root()).source_mode;
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();
         let (keymap, mut warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
         let (plugin_host, plugin_warning) = plugins::load();
@@ -407,6 +414,7 @@ impl Shell {
             sidebar: true,
             right: Default::default(),
             graphs: Default::default(),
+            source_mode,
             stacks: HashMap::new(),
             shortcuts: None,
             plugins: plugin_host,
@@ -485,12 +493,17 @@ impl Shell {
                 }
             },
         );
+        // Live Preview follows every change of text or cursor.
+        self.install_live(&editor, cx);
+        let live_observer = cx.observe(&editor, |this: &mut Self, editor, cx| {
+            this.update_live(&editor, cx);
+        });
         self.docs.insert(
             path.to_string(),
             OpenDoc {
                 stamp: stamp(&self.vault, path),
                 doc,
-                editor,
+                editor: editor.clone(),
                 last_edit: None,
                 reading: None,
                 reveal: None,
@@ -498,9 +511,12 @@ impl Shell {
                 decorations,
                 restyle: true,
                 styled_generation: 0,
+                live: Default::default(),
                 _subscription: subscription,
+                _live_observer: live_observer,
             },
         );
+        self.update_live(&editor, cx);
         true
     }
 
@@ -857,6 +873,7 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "workspace:toggle-pin" => self.workspace.toggle_pin(),
+            "editor:toggle-source" => self.toggle_source_mode(cx),
             "workspace:toggle-stacked-tabs" => {
                 self.workspace.toggle_stacked();
                 self.focus_active_editor(window, cx);

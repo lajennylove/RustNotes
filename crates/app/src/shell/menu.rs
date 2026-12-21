@@ -51,6 +51,7 @@ const EDIT: &[Entry] = &[
 
 const VIEW: &[Entry] = &[
     Some(("Toggle reading view", "markdown:toggle-preview")),
+    Some(("Live Preview/Source mode", "editor:toggle-source")),
     None,
     Some(("Toggle left sidebar", "app:toggle-left-sidebar")),
     Some(("Toggle right sidebar", "app:toggle-right-sidebar")),

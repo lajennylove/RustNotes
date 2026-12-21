@@ -79,6 +79,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Mod"], ";")],
     },
     Command {
+        id: "editor:toggle-source",
+        name: "Toggle Live Preview/Source mode",
+        default_keys: &[],
+    },
+    Command {
         id: "markdown:toggle-preview",
         name: "Toggle reading view",
         default_keys: &[(&["Mod"], "E")],

@@ -13,6 +13,7 @@ pub mod format;
 pub mod fuzzy;
 pub mod hotkeys;
 pub mod links;
+pub mod livepreview;
 pub mod moment;
 pub mod properties;
 pub mod reading;

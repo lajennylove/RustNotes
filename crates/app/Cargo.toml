@@ -19,6 +19,8 @@ dql.workspace = true
 plugins.workspace = true
 graph.workspace = true
 gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
+# The patched copy in third_party/gpui-base (inline tokens in the editor).
+gpui-base = "=1.0.0"
 jiff = "0.2.46"
 live.workspace = true
 math.workspace = true

@@ -39,6 +39,9 @@ pub struct AppSettings {
     pub attachment_folder: String,
     pub link_format: LinkFormat,
     pub markdown_links: bool,
+    /// New editors start in Source mode (`livePreview: false`), not Live
+    /// Preview.
+    pub source_mode: bool,
 }
 
 impl AppSettings {
@@ -59,6 +62,7 @@ impl AppSettings {
                 _ => LinkFormat::Shortest,
             },
             markdown_links: v["useMarkdownLinks"].as_bool().unwrap_or(false),
+            source_mode: !v["livePreview"].as_bool().unwrap_or(true),
         }
     }
 

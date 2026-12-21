@@ -53,3 +53,6 @@ codegen-units = 1
 # MiTeX 0.2.4 prints Typst names from its built-in table even when given
 # another one; the copy fixes that (third_party/mitex/NOTICE.md).
 mitex = { path = "third_party/mitex" }
+# gpui-base 1.0.0 keeps inline tokens out of the code editor; the copy lets
+# the editor use them for live preview (third_party/gpui-base/NOTICE.md).
+gpui-base = { path = "third_party/gpui-base" }
