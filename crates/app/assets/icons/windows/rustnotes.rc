@@ -1,0 +1,3 @@
+// Resource 1 is the icon gpui loads for windows and the taskbar; Explorer
+// shows it for the exe too.
+1 ICON "rustnotes.ico"

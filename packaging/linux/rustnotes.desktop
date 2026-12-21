@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustNotes
+GenericName=Notes
+Comment=Fast notes for Obsidian vaults
+Exec=rustnotes-app %f
+Icon=rustnotes
+Terminal=false
+Categories=Office;TextEditor;Utility;
+Keywords=notes;markdown;obsidian;vault;
+StartupWMClass=rustnotes

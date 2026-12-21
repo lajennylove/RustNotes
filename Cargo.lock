@@ -207,6 +207,7 @@ dependencies = [
  "anyhow",
  "app_core",
  "diagram",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui_platform",
@@ -1451,6 +1452,7 @@ name = "devtools"
 version = "0.1.0"
 dependencies = [
  "app_core",
+ "image",
  "index",
  "mcp",
  "ofm",

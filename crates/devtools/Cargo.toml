@@ -8,6 +8,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# Icon generation (make-icons); same version gpui uses.
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 app_core.workspace = true
 ofm.workspace = true
 search.workspace = true

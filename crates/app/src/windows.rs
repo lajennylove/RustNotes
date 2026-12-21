@@ -11,6 +11,10 @@ use gpui::{
 use gpui_component::Root;
 use std::path::{Path, PathBuf};
 
+/// The app id on Linux (Wayland app id, X11 WM_CLASS): desktops match it to
+/// `rustnotes.desktop` for the icon and name.
+const APP_ID: &str = "rustnotes";
+
 #[derive(Default)]
 struct Open {
     vaults: Vec<(PathBuf, AnyWindowHandle)>,
@@ -92,6 +96,7 @@ pub fn open_vault(path: &Path, cx: &mut App) -> Result<Task<()>, String> {
                 title: Some(format!("{title} - RustNotes").into()),
                 ..Default::default()
             }),
+            app_id: Some(APP_ID.into()),
             ..Default::default()
         },
         move |window, cx| {
@@ -134,6 +139,7 @@ pub fn open_manager(message: Option<String>, cx: &mut App) {
                 title: Some("Vaults - RustNotes".into()),
                 ..Default::default()
             }),
+            app_id: Some(APP_ID.into()),
             ..Default::default()
         },
         move |window, cx| {
