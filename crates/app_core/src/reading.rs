@@ -20,6 +20,9 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "svg", "
 /// What the reading view needs to resolve links and embeds.
 /// (YAML, view name, showing note) to Markdown; see [`Context::base`].
 pub type BaseRenderer<'a> = dyn Fn(&str, Option<&str>, &str) -> String + 'a;
+/// (query, is an inline `= …` query, showing note) to Markdown; see
+/// [`Context::dataview`].
+pub type DataviewRenderer<'a> = dyn Fn(&str, bool, &str) -> String + 'a;
 
 pub struct Context<'a> {
     pub table: &'a LinkTable,
@@ -32,6 +35,9 @@ pub struct Context<'a> {
     /// `![[File.base#View]]`, the note showing it). Without it, base blocks
     /// stay code and base embeds stay links.
     pub base: Option<&'a BaseRenderer<'a>>,
+    /// Runs Dataview queries: ```` ```dataview ```` blocks and inline
+    /// `` `= expression` `` spans. Without it they stay code.
+    pub dataview: Option<&'a DataviewRenderer<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,6 +254,17 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
             edits.push((range, format!("{}\n", base(&yaml, None, path).trim_end())));
         }
     }
+    if let Some(dataview) = cx.dataview {
+        for (range, query) in fenced_blocks(text, "dataview") {
+            edits.push((
+                range,
+                format!("{}\n", dataview(&query, false, path).trim_end()),
+            ));
+        }
+        for (range, expr) in inline_queries(text) {
+            edits.push((range, dataview(&expr, true, path)));
+        }
+    }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
 
     let mut out = String::with_capacity(text.len() + text.len() / 8);
@@ -378,6 +395,78 @@ fn alone_on_line(text: &str, link: &ofm::Link) -> bool {
 
 /// ```` ```base ```` code blocks: (the whole block's range, its YAML).
 pub fn base_blocks(text: &str) -> Vec<(Range<usize>, String)> {
+    fenced_blocks(text, "base")
+}
+
+/// Inline Dataview queries, `` `= expression` `` (outside code blocks and
+/// frontmatter): (the span's range, the expression).
+pub fn inline_queries(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = Vec::new();
+    let body = ofm::parse(text).frontmatter.map_or(0, |f| f.range.end);
+    let mut fence: Option<&str> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        if start < body {
+            continue;
+        }
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+            continue;
+        }
+        if !line.contains("`=") && !line.contains("` =") {
+            continue;
+        }
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] != b'`' {
+                i += 1;
+                continue;
+            }
+            let run = b[i..].iter().take_while(|&&c| c == b'`').count();
+            let open_end = i + run;
+            // The closing run of the same length.
+            let mut j = open_end;
+            let mut close = None;
+            while j < b.len() {
+                if b[j] == b'`' {
+                    let n = b[j..].iter().take_while(|&&c| c == b'`').count();
+                    if n == run {
+                        close = Some(j);
+                        break;
+                    }
+                    j += n;
+                } else {
+                    j += 1;
+                }
+            }
+            let Some(close) = close else {
+                break;
+            };
+            let inner = line[open_end..close].trim();
+            if let Some(expr) = inner.strip_prefix('=')
+                && !expr.trim().is_empty()
+            {
+                out.push((start + i..start + close + run, expr.trim().to_string()));
+            }
+            i = close + run;
+        }
+    }
+    out
+}
+
+/// Fenced code blocks of language `lang`: (the whole block's range, its
+/// body).
+pub fn fenced_blocks(text: &str, lang: &str) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let mut at = 0;
     // (fence, start of the block, start of its body, is a base block)
@@ -410,7 +499,9 @@ pub fn base_blocks(text: &str) -> Vec<(Range<usize>, String)> {
                     c.to_string().repeat(n),
                     start,
                     at,
-                    info.eq_ignore_ascii_case("base"),
+                    info.split_whitespace()
+                        .next()
+                        .is_some_and(|l| l.eq_ignore_ascii_case(lang)),
                 ));
             }
             None => {}
@@ -590,6 +681,7 @@ mod tests {
             load,
             mark: None,
             base: None,
+            dataview: None,
         }
     }
 
@@ -613,6 +705,7 @@ mod tests {
             load: &load,
             mark: None,
             base: Some(&base),
+            dataview: None,
         };
         let out = render(text, "Note.md", &cx).markdown;
         assert!(
@@ -621,6 +714,31 @@ mod tests {
         );
         assert!(
             out.contains("](<rn:file/Books.base>)**\n\nBASE[views: []|Shelf|Note.md]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn dataview_blocks_and_inline_queries_go_through_the_renderer() {
+        let text = "---\nx: `= no`\n---\nRating `= this.rating`, code `x = 1`, `$= js`\n```dataview\nLIST [[Ideas]]\n```\n```\n`= not here`\n```\n";
+        let inline = inline_queries(text);
+        assert_eq!(inline.len(), 1);
+        assert_eq!(inline[0].1, "this.rating");
+        assert_eq!(&text[inline[0].0.clone()], "`= this.rating`");
+        let table = LinkTable::new(["Note.md".to_string(), "Ideas.md".to_string()]);
+        let load = |_: &str| None;
+        let dv =
+            |q: &str, inline: bool, source: &str| format!("DV[{}|{inline}|{source}]", q.trim());
+        let cx = Context {
+            table: &table,
+            load: &load,
+            mark: None,
+            base: None,
+            dataview: Some(&dv),
+        };
+        let out = render(text, "Note.md", &cx).markdown;
+        assert!(
+            out.starts_with("Rating DV[this.rating|true|Note.md], code `x = 1`, `$= js`\nDV[LIST [[Ideas]]|false|Note.md]\n```\n`= not here`"),
             "{out}"
         );
     }

@@ -40,7 +40,7 @@ enum Item {
 
 pub(super) struct Shown {
     output: Output,
-    data: Arc<Data>,
+    data: Arc<VaultData>,
     items: Vec<Item>,
 }
 
@@ -93,8 +93,16 @@ impl BaseDoc {
     }
 }
 
-/// The vault's files for bases, shared by every base tab.
-pub(super) type SharedData = Option<((u64, bool), Arc<Data>)>;
+/// What bases and Dataview queries read: every vault file, and the
+/// fields, lists and tasks Dataview reads from notes.
+pub(super) struct VaultData {
+    pub data: Data,
+    pub pages: dql::Pages,
+}
+
+/// The vault data, shared by every base tab and note: ((vault generation,
+/// with file times), data).
+pub(super) type SharedData = Option<((u64, bool), Arc<VaultData>)>;
 
 /// What rendering bases into a note needed: the data generation it used,
 /// and whether (fresher) data should be built, with file times or not.
@@ -110,7 +118,7 @@ fn build_data(
     vault: &vault::Vault,
     parsed: &std::sync::Mutex<super::panes::Parsed>,
     times: bool,
-) -> Data {
+) -> VaultData {
     let notes = super::panes::parse_all(live, parsed);
     let by_path: HashMap<&str, &app_core::backlinks::Note> =
         notes.iter().map(|n| (n.path.as_str(), &**n)).collect();
@@ -144,7 +152,9 @@ fn build_data(
             }
         })
         .collect();
-    Data::build(&inputs)
+    let data = Data::build(&inputs);
+    let pages = dql::Pages::build(&data, &inputs);
+    VaultData { data, pages }
 }
 
 impl Shell {
@@ -233,23 +243,51 @@ impl Shell {
             Ok(b) => b,
             Err(e) => return format!("*{}*", app_core::reading::escape(&e)),
         };
-        let times = ::bases::query::needs_times(&base);
+        let Some(vd) = self.note_data(::bases::query::needs_times(&base)) else {
+            return "*Loading base…*".into();
+        };
+        let data = &vd.data;
+        let index = base.view_index(view);
+        let out = ::bases::run(&base, index, data, data.index_of(source), ::bases::now());
+        ::bases::query::markdown(&base, index, &out, data)
+    }
+
+    /// A Dataview query in a note (a ```` ```dataview ```` block, or an
+    /// inline `` `= …` `` one), as Markdown.
+    pub(super) fn dataview_markdown(&self, src: &str, inline: bool, source: &str) -> String {
+        let Some(vd) = self.note_data(dql::needs_times(src)) else {
+            return if inline { "…" } else { "*Loading query…*" }.into();
+        };
+        let cx = dql::Ctx {
+            data: &vd.data,
+            pages: &vd.pages,
+            this: vd.data.index_of(source),
+            now: ::bases::now(),
+        };
+        if inline {
+            dql::inline_markdown(src, &cx)
+        } else {
+            dql::query_markdown(src, &cx)
+        }
+    }
+
+    /// The vault data for rendering into a note, if there is any (with file
+    /// times when asked); notes in `base_wanted` what to build.
+    fn note_data(&self, times: bool) -> Option<&Arc<VaultData>> {
         let mut wanted = self.base_wanted.get();
         let data = self.base_data.as_ref().filter(|((_, t), _)| *t || !times);
         let Some(((generation, _), data)) = data else {
             wanted.want = Some(wanted.want.unwrap_or(false) || times);
             wanted.used = Some(0);
             self.base_wanted.set(wanted);
-            return "*Loading base…*".into();
+            return None;
         };
         if *generation != self.live.generation() {
             wanted.want = Some(wanted.want.unwrap_or(false) || times);
         }
         wanted.used = Some(*generation);
         self.base_wanted.set(wanted);
-        let index = base.view_index(view);
-        let out = ::bases::run(&base, index, data, data.index_of(source), ::bases::now());
-        ::bases::query::markdown(&base, index, &out, data)
+        Some(data)
     }
 
     /// Starts computing the base's current view if it is out of date.
@@ -288,8 +326,8 @@ impl Shell {
                         Some(d) => (d, false),
                         None => (Arc::new(build_data(&live, &vault, &parsed, times)), true),
                     };
-                    let me = data.index_of(&this_path);
-                    let output = ::bases::run(&base, view, &data, me, ::bases::now());
+                    let me = data.data.index_of(&this_path);
+                    let output = ::bases::run(&base, view, &data.data, me, ::bases::now());
                     (data, output, fresh)
                 })
                 .await;
@@ -480,12 +518,12 @@ impl Shell {
             Value::Link(l) => l.file,
             _ => None,
         };
-        let text = ::bases::query::cell_text(id, row_file, value, data);
+        let text = ::bases::query::cell_text(id, row_file, value, &data.data);
         let link = super::theme::link_color(cx);
         let el = div().truncate().child(text);
         match target {
             Some(file) => {
-                let path = data.files[file as usize].path.clone();
+                let path = data.data.files[file as usize].path.clone();
                 el.text_color(link)
                     .cursor_pointer()
                     .on_mouse_down(

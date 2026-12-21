@@ -267,11 +267,14 @@ impl Shell {
         let mark = super::theme::mark_css();
         let base =
             |yaml: &str, view: Option<&str>, source: &str| self.base_markdown(yaml, view, source);
+        let dataview =
+            |query: &str, inline: bool, source: &str| self.dataview_markdown(query, inline, source);
         let cx = reading::Context {
             table: &table,
             load: &load,
             mark: Some(&mark),
             base: Some(&base),
+            dataview: Some(&dataview),
         };
         reading::render(text, path, &cx)
     }
@@ -413,7 +416,7 @@ impl Shell {
             reading.source_offset(marker.end.saturating_sub(1)),
         ) else {
             self.status =
-                Some("This checkbox is in an embedded note; open that note to change it.".into());
+                Some("This checkbox is in an embedded note or a query result; open its note to change it.".into());
             cx.notify();
             return;
         };

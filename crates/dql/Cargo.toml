@@ -1,0 +1,19 @@
+[package]
+name = "dql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Dataview Query Language (DQL): TABLE, LIST, TASK and CALENDAR queries and inline expressions"
+
+[dependencies]
+app_core.workspace = true
+bases.workspace = true
+jiff = "0.2.46"
+ofm.workspace = true
+rayon.workspace = true
+regex.workspace = true
+resolve.workspace = true
+
+[lints]
+workspace = true
