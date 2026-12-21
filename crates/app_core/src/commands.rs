@@ -199,6 +199,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "rustnotes:open-plugins-folder",
+        name: "Plugins: Open plugins folder",
+        default_keys: &[],
+    },
+    Command {
         id: "file-recovery:open",
         name: "File recovery: Open local history",
         default_keys: &[],

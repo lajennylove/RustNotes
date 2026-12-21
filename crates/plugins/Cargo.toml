@@ -1,0 +1,21 @@
+[package]
+name = "plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "RustNotes plugins: WebAssembly modules run by wasmi, with capability-scoped host functions."
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json.workspace = true
+# WebAssembly interpreter (MIT OR Apache-2.0); `wat` (Apache-2.0 WITH
+# LLVM-exception OR Apache-2.0 OR MIT) lets plugins ship as WAT text.
+wasmi = { version = "1.1", default-features = false, features = ["std", "wat"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

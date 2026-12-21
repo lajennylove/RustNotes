@@ -25,6 +25,7 @@ diagram = { path = "crates/diagram" }
 graph = { path = "crates/graph" }
 bases = { path = "crates/bases" }
 dql = { path = "crates/dql" }
+plugins = { path = "crates/plugins" }
 base64 = "0.22"
 memchr = "2"
 notify = "9"

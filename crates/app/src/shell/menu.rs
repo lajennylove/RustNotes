@@ -257,10 +257,18 @@ fn preferences_menu(
         }
         menu
     })
-    .item(
-        PopupMenuItem::new("Hotkeys…").on_click(move |_, window, cx| {
+    .item(PopupMenuItem::new("Hotkeys…").on_click({
+        let palette = palette.clone();
+        move |_, window, cx| {
             let _ = palette.update(cx, |shell, cx| {
                 shell.run_command("app:open-settings", window, cx)
+            });
+        }
+    }))
+    .item(
+        PopupMenuItem::new("Plugins folder…").on_click(move |_, window, cx| {
+            let _ = palette.update(cx, |shell, cx| {
+                shell.run_command("rustnotes:open-plugins-folder", window, cx)
             });
         }),
     )

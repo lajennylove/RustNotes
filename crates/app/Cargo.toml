@@ -16,6 +16,7 @@ app_core.workspace = true
 gpui = "=0.3.0"
 bases.workspace = true
 dql.workspace = true
+plugins.workspace = true
 graph.workspace = true
 gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
 jiff = "0.2.46"

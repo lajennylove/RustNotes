@@ -1,0 +1,7 @@
+{
+  "id": "uppercase",
+  "name": "Uppercase",
+  "version": "1.0.0",
+  "description": "Upper-cases the selected text (ASCII letters).",
+  "capabilities": ["editor:read", "editor:write"]
+}

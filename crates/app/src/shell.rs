@@ -15,6 +15,7 @@ mod mermaid;
 mod nav;
 mod panes;
 mod periodic;
+mod plugins;
 mod props;
 mod reading;
 mod recovery;
@@ -186,6 +187,10 @@ enum Pick {
         file: String,
         at: (f64, f64),
     },
+    Plugin {
+        plugin: String,
+        command: String,
+    },
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
     Cancel,
@@ -245,6 +250,8 @@ pub struct Shell {
     right: panes::RightSidebar,
     graphs: graphview::Graphs,
     shortcuts: Option<shortcuts::Shortcuts>,
+    /// WebAssembly plugins from the plugins folder.
+    plugins: std::sync::Arc<::plugins::Host>,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -283,6 +290,10 @@ impl Shell {
         let vault = Arc::new(vault);
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();
         let (keymap, mut warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
+        let (plugin_host, plugin_warning) = plugins::load();
+        if warning.is_none() {
+            warning = plugin_warning;
+        }
 
         // Share the server's watcher; finish any write an earlier crash left
         // half done before showing files.
@@ -394,6 +405,7 @@ impl Shell {
             right: Default::default(),
             graphs: Default::default(),
             shortcuts: None,
+            plugins: plugin_host,
             notes,
             _subscriptions: subscriptions,
         };
@@ -872,6 +884,7 @@ impl Shell {
             "theme:switch" => self.open_theme_picker(window, cx),
             "app:open-vault" => crate::windows::open_manager(None, cx),
             "app:open-settings" => self.open_shortcuts(window, cx),
+            "rustnotes:open-plugins-folder" => self.open_plugins_folder(cx),
             "insert-current-date" => self.insert_now(false, window, cx),
             "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
@@ -1096,7 +1109,11 @@ impl Shell {
                     id,
                 })
             }
-            Some(Overlay::Palette) => self.command_picks(&query, Pick::Command),
+            Some(Overlay::Palette) => {
+                let mut picks = self.plugin_picks(&query);
+                picks.extend(self.command_picks(&query, Pick::Command));
+                picks
+            }
         };
         cx.notify();
     }
@@ -1152,6 +1169,10 @@ impl Shell {
             }
             Pick::CanvasDelete { path, id } => self.delete_card(&path, &id, cx),
             Pick::CanvasAddFile { path, file, at } => self.add_file_card(&path, &file, at, cx),
+            Pick::Plugin { plugin, command } => {
+                self.focus_active_editor(window, cx);
+                self.run_plugin(&plugin, &command, window, cx)
+            }
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => {
                 let folder = self.new_note_folder();
