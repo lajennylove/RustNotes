@@ -1,6 +1,7 @@
 //! The main window: file explorer, search pane, panes with tabs, editors,
 //! quick switcher, command palette and status bar.
 
+mod attach;
 mod bases;
 mod bookmarks;
 mod canvas;
@@ -619,6 +620,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Where new notes go: "Default location for new notes" in
+    /// `.obsidian/app.json` (the vault root unless set).
+    fn new_note_folder(&self) -> String {
+        let folder = app_core::appsettings::AppSettings::load(self.vault.root())
+            .new_note_folder(self.workspace.active_path());
+        let exists = folder.is_empty() || self.vault.resolve(&folder).is_ok_and(|p| p.is_dir());
+        if exists { folder } else { String::new() }
+    }
+
     fn create_note(
         &mut self,
         folder: &str,
@@ -694,8 +704,8 @@ impl Shell {
                 }
             }
             "file-explorer:new-file" => {
-                // Obsidian's default: new notes go in the vault root.
-                self.create_note("", "Untitled", window, cx)
+                let folder = self.new_note_folder();
+                self.create_note(&folder, "Untitled", window, cx)
             }
             "bases:new-file" => {
                 // Next to the active file, as Obsidian does.
@@ -1036,7 +1046,10 @@ impl Shell {
             Pick::InsertTemplate(t) => self.insert_template(&t, window, cx),
             Pick::Theme(name) => self.choose_theme(name, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
-            Pick::Create(name) => self.create_note("", &name, window, cx),
+            Pick::Create(name) => {
+                let folder = self.new_note_folder();
+                self.create_note(&folder, &name, window, cx)
+            }
             Pick::NewNoteIn(folder) => self.create_note(&folder, "Untitled", window, cx),
             Pick::MoveTo { from, to } => self.move_file(&from, &to, window, cx),
             Pick::Delete(path) => self.delete_file(&path, window, cx),
@@ -1315,11 +1328,35 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .children(toolbar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(Editor::new(&open.editor).h_full().bordered(false)),
+                    .child(div().flex_1().min_h_0().child({
+                        let shell = cx.entity().downgrade();
+                        Editor::new(&open.editor).h_full().bordered(false).on_paste(
+                            move |item, window, cx| {
+                                let items = attach::from_clipboard(item);
+                                if items.is_empty() {
+                                    return false;
+                                }
+                                // After the paste action: the editor is
+                                // still being updated here.
+                                let shell = shell.clone();
+                                window.defer(cx, move |window, cx| {
+                                    shell.update(cx, |s, cx| s.attach(items, window, cx)).ok();
+                                });
+                                true
+                            },
+                        )
+                    }))
+                    // Files dropped on the editor become attachments.
+                    .on_drop(
+                        cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                            let items = paths
+                                .paths()
+                                .iter()
+                                .cloned()
+                                .map(attach::Attachment::File)
+                                .collect();
+                            this.attach(items, window, cx);
+                        }),
                     )
                     // Ctrl/Cmd+click follows a link (the click has already
                     // moved the cursor onto it).
