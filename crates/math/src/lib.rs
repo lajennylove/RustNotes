@@ -28,6 +28,24 @@ pub struct Rendered {
     pub baseline: f32,
 }
 
+thread_local! {
+    static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread is inside one of this crate's panic guards: a panic
+/// there becomes an error, so a crash reporter should not report it.
+pub fn catching() -> bool {
+    CATCHING.with(|c| c.get() > 0)
+}
+
+/// Runs `f`, turning a panic into `Err`, with [`catching`] true meanwhile.
+fn guard<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    CATCHING.with(|c| c.set(c.get() + 1));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    CATCHING.with(|c| c.set(c.get() - 1));
+    result
+}
+
 /// Renders `tex` (without the `$` delimiters) as display math (`display`)
 /// or inline math, at `size` pixels per em in `color` (`0xRRGGBB`).
 pub fn render(tex: &str, display: bool, size: f32, color: u32) -> Result<Rendered, String> {
@@ -37,7 +55,7 @@ pub fn render(tex: &str, display: bool, size: f32, color: u32) -> Result<Rendere
     }
     // MiTeX panics on some malformed input; a formula must never take the
     // app down with it.
-    let result = std::panic::catch_unwind(|| typeset(tex, display, size, color))
+    let result = guard(|| typeset(tex, display, size, color))
         .unwrap_or_else(|_| Err("cannot read this formula".to_string()));
     let mut cache = CACHE.lock().unwrap();
     if cache.len() > 2000 {

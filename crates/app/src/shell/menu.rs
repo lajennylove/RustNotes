@@ -173,6 +173,9 @@ impl Shell {
 const HELP: &[Entry] = &[
     Some(("Command palette…", "command-palette:open")),
     Some(("Change theme…", "theme:switch")),
+    None,
+    Some(("Check for updates…", "rustnotes:check-for-updates")),
+    Some(("Crash reports…", "rustnotes:open-crash-reports")),
 ];
 
 fn command_item(
@@ -267,10 +270,22 @@ fn preferences_menu(
             });
         }
     }))
-    .item(
-        PopupMenuItem::new("Plugins folder…").on_click(move |_, window, cx| {
+    .item(PopupMenuItem::new("Plugins folder…").on_click({
+        let palette = palette.clone();
+        move |_, window, cx| {
             let _ = palette.update(cx, |shell, cx| {
                 shell.run_command("rustnotes:open-plugins-folder", window, cx)
+            });
+        }
+    }))
+    .item(
+        PopupMenuItem::new(mark(
+            crate::windows::known().updates_enabled(),
+            "Check for updates automatically",
+        ))
+        .on_click(move |_, window, cx| {
+            let _ = palette.update(cx, |shell, cx| {
+                shell.run_command("rustnotes:toggle-update-checks", window, cx)
             });
         }),
     )

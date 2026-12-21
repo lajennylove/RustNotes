@@ -1,0 +1,22 @@
+[package]
+name = "update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Signature of latest.json, made with the `minisign` tool (MIT, no deps).
+minisign-verify = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+# HTTPS through the platform's TLS (SChannel, Security.framework, OpenSSL)
+# and its trusted certificates; avoids rustls' ring/webpki-roots licences.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

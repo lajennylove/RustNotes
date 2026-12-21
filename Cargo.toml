@@ -21,6 +21,7 @@ index = { path = "crates/index" }
 live = { path = "crates/live" }
 mcp = { path = "crates/mcp" }
 math = { path = "crates/math" }
+update = { path = "crates/update" }
 diagram = { path = "crates/diagram" }
 graph = { path = "crates/graph" }
 bases = { path = "crates/bases" }

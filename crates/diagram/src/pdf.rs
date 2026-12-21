@@ -2,7 +2,6 @@
 //! native PDF library). Read only: page sizes, and one page rendered to PNG
 //! at a given width. Panics inside the renderer become errors.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use hayro::hayro_interpret::InterpreterSettings;
@@ -19,7 +18,7 @@ pub struct Page {
 }
 
 fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the PDF could not be read".into()))
+    crate::guard(f).unwrap_or_else(|_| Err("the PDF could not be read".into()))
 }
 
 fn open(data: Arc<Vec<u8>>) -> Result<Pdf, String> {

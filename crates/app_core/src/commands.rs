@@ -214,6 +214,21 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "rustnotes:check-for-updates",
+        name: "RustNotes: Check for updates",
+        default_keys: &[],
+    },
+    Command {
+        id: "rustnotes:toggle-update-checks",
+        name: "RustNotes: Turn automatic update checks on or off",
+        default_keys: &[],
+    },
+    Command {
+        id: "rustnotes:open-crash-reports",
+        name: "RustNotes: Open crash reports folder",
+        default_keys: &[],
+    },
+    Command {
         id: "file-recovery:open",
         name: "File recovery: Open local history",
         default_keys: &[],

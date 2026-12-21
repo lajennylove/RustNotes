@@ -1,7 +1,13 @@
 name: Release packages
 
 # Builds the installers for a version tag (v0.1.0 …) or on demand, and keeps
-# them as workflow artifacts. Signing runs only when its secrets are set:
+# them as workflow artifacts. On a tag, `publish` makes a GitHub release with
+# the installers and `latest.json` for the auto-updater (crates/update).
+# Auto-update: the variable MINISIGN_PUBLIC_KEY (the base64 line of
+# minisign.pub) is built into the app, and the secret MINISIGN_SECRET_KEY
+# (the whole minisign.key, made with `minisign -G -W`) signs latest.json.
+# Without them the app only announces new releases and links to them.
+# Signing runs only when its secrets are set:
 #   Windows: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
 #   macOS:   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD,
 #            MACOS_SIGN_IDENTITY, and for notarization APPLE_ID,
@@ -13,6 +19,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Built into the app: where to look for updates, and the key that signs
+  # them (crates/update, Source::built_in). Also the repository crash
+  # reports are filed against.
+  RUSTNOTES_REPO: ${{ github.repository }}
+  RUSTNOTES_UPDATE_PUBKEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
 
 jobs:
   windows:
@@ -103,3 +114,43 @@ jobs:
         with:
           name: linux
           path: target/dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      HAS_MINISIGN: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: latest.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git tag -l --format='%(contents)' "$TAG" > notes.txt
+          python3 scripts/release-manifest.py dist "$TAG" "$GITHUB_REPOSITORY" "$TAG" notes.txt > latest.json
+          cat latest.json
+      - name: Sign latest.json
+        env:
+          KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        if: env.HAS_MINISIGN == 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m latest.json -t "RustNotes ${{ github.ref_name }}"
+          rm "$RUNNER_TEMP/minisign.key"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          files=$(find dist -type f \( -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \))
+          gh release create "$TAG" $files latest.json $(ls latest.json.minisig 2>/dev/null) \
+            --title "RustNotes $TAG" --notes-file notes.txt

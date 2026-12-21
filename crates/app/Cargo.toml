@@ -29,6 +29,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "m
 jiff = "0.2.46"
 live.workspace = true
 math.workspace = true
+update.workspace = true
 diagram.workspace = true
 ofm.workspace = true
 # The editor's hover API speaks LSP types (MIT); same version as gpui-component.

@@ -13,6 +13,7 @@ use gpui::App;
 use std::path::PathBuf;
 
 fn main() {
+    shell::updates::install_crash_hook();
     let arg = std::env::args().nth(1).map(PathBuf::from);
     let app = gpui_platform::application();
     // macOS keeps the app running with no windows: clicking its Dock icon
@@ -35,5 +36,6 @@ fn main() {
             None => windows::open_manager(None, cx),
         }
         cx.activate(true);
+        shell::updates::check_at_startup(cx);
     });
 }

@@ -7,8 +7,25 @@ pub mod excalidraw;
 pub mod pdf;
 
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, LazyLock, Mutex};
+
+thread_local! {
+    static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread is inside one of this crate's panic guards: a panic
+/// there becomes an error, so a crash reporter should not report it.
+pub fn catching() -> bool {
+    CATCHING.with(|c| c.get() > 0)
+}
+
+/// Runs `f`, turning a panic into `Err`, with [`catching`] true meanwhile.
+pub(crate) fn guard<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    CATCHING.with(|c| c.set(c.get() + 1));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    CATCHING.with(|c| c.set(c.get() - 1));
+    result
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
@@ -104,7 +121,7 @@ pub fn render(source: &str, look: &Look) -> Result<Arc<Rendered>, String> {
     let result = if source.len() > SOURCE_LIMIT {
         Err("This diagram is too long to draw.".to_string())
     } else {
-        catch_unwind(AssertUnwindSafe(|| draw(source, look)))
+        guard(|| draw(source, look))
             .unwrap_or_else(|_| Err("The diagram could not be drawn.".to_string()))
             .map(Arc::new)
     };

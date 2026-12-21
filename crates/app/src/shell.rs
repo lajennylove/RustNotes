@@ -28,6 +28,7 @@ mod stack;
 mod styling;
 pub mod theme;
 mod toolbar;
+pub mod updates;
 
 use app_core::commands::{self, COMMANDS};
 use app_core::document::{DiskReaction, DiskState, Document, SaveOutcome};
@@ -131,6 +132,12 @@ enum Overlay {
         x: f32,
         y: f32,
     },
+    /// A crash report from an earlier run: send it or not.
+    CrashReport {
+        path: std::path::PathBuf,
+    },
+    /// A newer version is available or downloaded.
+    Update,
 }
 
 impl Overlay {
@@ -140,6 +147,8 @@ impl Overlay {
             Overlay::Menu { .. }
                 | Overlay::ConfirmDelete { .. }
                 | Overlay::ConfirmDeleteFolder { .. }
+                | Overlay::CrashReport { .. }
+                | Overlay::Update
         )
     }
 
@@ -202,6 +211,11 @@ enum Pick {
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
     Cancel,
+    SendCrash(std::path::PathBuf),
+    ShowCrash(std::path::PathBuf),
+    DismissCrashes,
+    NeverAskCrashes,
+    Update(updates::UpdateAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,6 +448,9 @@ impl Shell {
         shell.restore_session(window, cx);
         shell.focus.focus(window, cx);
         shell.focus_active_editor(window, cx);
+        cx.defer_in(window, |this, window, cx| {
+            this.ask_about_crashes(window, cx)
+        });
         shell
     }
 
@@ -930,6 +947,12 @@ impl Shell {
             "app:open-vault" => crate::windows::open_manager(None, cx),
             "app:open-settings" => self.open_shortcuts(window, cx),
             "rustnotes:open-plugins-folder" => self.open_plugins_folder(cx),
+            "rustnotes:check-for-updates" => self.check_for_updates(cx),
+            "rustnotes:toggle-update-checks" => {
+                let on = crate::windows::known().updates_enabled();
+                self.set_update_checks(!on, cx)
+            }
+            "rustnotes:open-crash-reports" => self.open_crash_reports(cx),
             "insert-current-date" => self.insert_now(false, window, cx),
             "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
@@ -1012,6 +1035,8 @@ impl Shell {
             Overlay::NewFolder { .. } => ("Folder name", String::new()),
             Overlay::ConfirmDelete { .. }
             | Overlay::ConfirmDeleteFolder { .. }
+            | Overlay::CrashReport { .. }
+            | Overlay::Update
             | Overlay::Menu { .. } => ("", String::new()),
         };
         let has_input = kind.has_input();
@@ -1100,6 +1125,8 @@ impl Shell {
                 ),
                 ("Cancel".into(), Pick::Cancel),
             ],
+            Some(Overlay::CrashReport { path }) => self.crash_picks(path),
+            Some(Overlay::Update) => self.update_picks(),
             Some(Overlay::ConfirmDeleteFolder { path }) => vec![
                 (
                     format!("Move {path} and everything in it to the trash").into(),
@@ -1228,6 +1255,17 @@ impl Shell {
             Pick::Delete(path) => self.delete_file(&path, window, cx),
             Pick::DeleteFolder(path) => self.delete_folder(&path, window, cx),
             Pick::Ask(kind) => self.show_overlay(kind, window, cx),
+            Pick::Update(action) => {
+                self.focus_active_editor(window, cx);
+                self.run_update(action, cx)
+            }
+            p @ (Pick::SendCrash(_)
+            | Pick::ShowCrash(_)
+            | Pick::DismissCrashes
+            | Pick::NeverAskCrashes) => {
+                self.focus_active_editor(window, cx);
+                self.run_crash_pick(p, cx)
+            }
             Pick::Cancel => self.focus_active_editor(window, cx),
             Pick::Command(id) => {
                 self.focus_active_editor(window, cx);
@@ -1709,6 +1747,7 @@ impl Shell {
                 )
             })
             .child(div().flex_1())
+            .children(self.render_update_status(cx))
             .children(self.status.clone())
             .child(format!("{} notes, {watch}", self.notes.len()))
     }
@@ -1743,6 +1782,10 @@ impl Shell {
             Overlay::ConfirmDelete { .. } => Some("Delete file"),
             Overlay::RenameFolder { .. } => Some("Rename folder (Enter to confirm)"),
             Overlay::ConfirmDeleteFolder { .. } => Some("Delete folder"),
+            Overlay::CrashReport { .. } => {
+                Some("RustNotes closed unexpectedly last time. Send a crash report?")
+            }
+            Overlay::Update => Some("Update RustNotes"),
             _ => None,
         };
         let panel = div()

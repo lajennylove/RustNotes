@@ -53,6 +53,38 @@ impl Settings {
         };
     }
 
+    /// Whether to look for new versions (`"updates": "off"` turns it off).
+    pub fn updates_enabled(&self) -> bool {
+        self.data.get("updates").and_then(Value::as_str) != Some("off")
+    }
+
+    pub fn set_updates_enabled(&mut self, on: bool) {
+        self.data.insert(
+            "updates".into(),
+            Value::String(if on { "check" } else { "off" }.into()),
+        );
+    }
+
+    /// When updates were last looked for, in Unix milliseconds.
+    pub fn last_update_check(&self) -> Option<i64> {
+        self.data.get("lastUpdateCheck").and_then(Value::as_i64)
+    }
+
+    pub fn set_last_update_check(&mut self, ms: i64) {
+        self.data.insert("lastUpdateCheck".into(), Value::from(ms));
+    }
+
+    /// Whether to ask about sending crash reports (`"crashReports":
+    /// "never"` stops asking).
+    pub fn ask_about_crashes(&self) -> bool {
+        self.data.get("crashReports").and_then(Value::as_str) != Some("never")
+    }
+
+    pub fn set_never_ask_about_crashes(&mut self) {
+        self.data
+            .insert("crashReports".into(), Value::String("never".into()));
+    }
+
     pub fn to_json(&self) -> String {
         let mut s = serde_json::to_string_pretty(&self.data).unwrap_or_else(|_| "{}".into());
         s.push('\n');
