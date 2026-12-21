@@ -1,6 +1,8 @@
 //! ```` ```mermaid ```` blocks in the reading view, drawn by the `diagram`
 //! crate on a background thread. Until a diagram is ready, or if it cannot
 //! be drawn, the block shows its source (with the reason underneath).
+//! ```` ```excalidraw ```` blocks (Excalidraw plugin drawings, made by
+//! `app_core::reading`) go the same way through `diagram::excalidraw`.
 
 use gpui::{
     App, AppContext as _, Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Styled,
@@ -24,12 +26,18 @@ enum Diagram {
     Failed(String),
 }
 
-type Key = (String, diagram::Look);
+type Key = (bool, String, diagram::Look);
 
 static DIAGRAMS: LazyLock<Mutex<HashMap<Key, Diagram>>> = LazyLock::new(Default::default);
 
-fn diagram(source: &str, look: diagram::Look, window: &mut Window, cx: &mut App) -> Diagram {
-    let key = (source.to_string(), look.clone());
+fn diagram(
+    excalidraw: bool,
+    source: &str,
+    look: diagram::Look,
+    window: &mut Window,
+    cx: &mut App,
+) -> Diagram {
+    let key = (excalidraw, source.to_string(), look.clone());
     {
         let mut diagrams = DIAGRAMS.lock().unwrap();
         if let Some(d) = diagrams.get(&key) {
@@ -42,7 +50,16 @@ fn diagram(source: &str, look: diagram::Look, window: &mut Window, cx: &mut App)
     }
     let source = source.to_string();
     let task = cx.background_spawn(async move {
-        match diagram::render(&source, &look) {
+        let result = if excalidraw {
+            // First line: the plugin's block kind (`json`, `compressed-json`).
+            let (kind, data) = source.split_once('\n').unwrap_or((source.as_str(), ""));
+            diagram::excalidraw::scene(kind, data)
+                .and_then(|json| diagram::excalidraw::render(&json))
+                .map(Arc::new)
+        } else {
+            diagram::render(&source, &look)
+        };
+        match result {
             Ok(r) => Diagram::Ready {
                 image: Arc::new(Image::from_bytes(
                     ImageFormat::Svg,
@@ -79,23 +96,26 @@ impl MarkdownPlugin for Mermaid {
         let Node::Code(code) = node else {
             return None;
         };
-        if !code
-            .lang
-            .as_deref()
-            .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
-        {
+        let lang = code.lang.as_deref()?;
+        let excalidraw = if lang.eq_ignore_ascii_case("mermaid") {
+            false
+        } else if lang == "excalidraw" {
+            true
+        } else {
             return None;
-        }
-        Some(
-            MarkdownNode::new("mermaid", code.value.clone())
-                .text(format!("```mermaid\n{}\n```", code.value)),
-        )
+        };
+        let text = if excalidraw {
+            "[Excalidraw drawing]".to_string()
+        } else {
+            format!("```mermaid\n{}\n```", code.value)
+        };
+        Some(MarkdownNode::new("mermaid", (excalidraw, code.value.clone())).text(text))
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let source = node.data::<String>().cloned().unwrap_or_default();
+        let (excalidraw, source) = node.data::<(bool, String)>().cloned().unwrap_or_default();
         let look = super::theme::diagram_look(cx);
-        let state = diagram(&source, look, window, cx);
+        let state = diagram(excalidraw, &source, look, window, cx);
         let theme = cx.theme();
         let row = div().w_full().flex().justify_center().py_2();
         match state {
@@ -112,8 +132,18 @@ impl MarkdownPlugin for Mermaid {
             ),
             Diagram::Pending | Diagram::Failed(_) => {
                 let error = match &state {
+                    Diagram::Failed(e) if excalidraw => Some(format!("Excalidraw: {e}")),
                     Diagram::Failed(e) => Some(format!("Mermaid: {e}")),
                     _ => None,
+                };
+                // A drawing's data means nothing to read: say what it is.
+                let source = if excalidraw {
+                    match &state {
+                        Diagram::Pending => "Drawing…".to_string(),
+                        _ => "This drawing could not be shown.".to_string(),
+                    }
+                } else {
+                    source
                 };
                 div()
                     .w_full()

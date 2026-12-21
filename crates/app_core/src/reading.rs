@@ -200,7 +200,44 @@ pub fn properties_table(props: &[ofm::Property]) -> String {
     table
 }
 
+/// An Excalidraw plugin drawing (`excalidraw-plugin` in the
+/// frontmatter): its `## Drawing` block's language and contents.
+pub fn excalidraw_drawing(text: &str) -> Option<(String, String)> {
+    let doc = ofm::parse(text);
+    let fm = doc.frontmatter.as_ref()?;
+    if !ofm::properties(&fm.raw)
+        .iter()
+        .any(|p| p.key == "excalidraw-plugin")
+    {
+        return None;
+    }
+    let start = text.find("## Drawing")?;
+    let rest = &text[start..];
+    for kind in ["compressed-json", "json"] {
+        let open = format!("```{kind}");
+        if let Some(i) = rest.find(&open) {
+            let body = &rest[i + open.len()..];
+            let body = body.trim_start_matches([' ', '\t']);
+            let body = body
+                .strip_prefix("\r\n")
+                .or_else(|| body.strip_prefix('\n'))?;
+            let end = body.find("```")?;
+            return Some((kind.to_string(), body[..end].trim_end().to_string()));
+        }
+    }
+    None
+}
+
 fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -> Reading {
+    if let Some((kind, data)) = excalidraw_drawing(text) {
+        // The drawing replaces the note, as in the plugin's view; the app
+        // draws ```` ```excalidraw ```` blocks (first line: the block kind).
+        return Reading {
+            properties: Vec::new(),
+            markdown: format!("````excalidraw\n{kind}\n{data}\n````\n"),
+            map: Vec::new(),
+        };
+    }
     let doc = ofm::parse(text);
     let properties = doc
         .frontmatter
@@ -862,6 +899,28 @@ mod tests {
         // Inside a replaced link: the text after it.
         let link = text.find("[[B]]").unwrap() + 2;
         assert!(r.markdown[r.output_offset(link).unwrap()..].starts_with(" now."));
+    }
+
+    #[test]
+    fn excalidraw_notes_become_one_drawing_block() {
+        let note = "---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\n==⚠  Switch to EXCALIDRAW VIEW ⚠==\n\n# Excalidraw Data\n## Text Elements\nHi ^abc\n\n%%\n## Drawing\n```compressed-json\nN4Ig\nLgng\n```\n%%\n";
+        assert_eq!(
+            excalidraw_drawing(note),
+            Some(("compressed-json".into(), "N4Ig\nLgng".into()))
+        );
+        let table = LinkTable::new(Vec::<String>::new());
+        let load = |_: &str| None;
+        let r = render(note, "D.excalidraw.md", &cx_with(&table, &load));
+        assert_eq!(
+            r.markdown,
+            "````excalidraw\ncompressed-json\nN4Ig\nLgng\n````\n"
+        );
+        assert!(r.properties.is_empty());
+        // A plain note that mentions a drawing is left alone.
+        assert_eq!(
+            excalidraw_drawing("---\ntags: x\n---\n## Drawing\n```json\n{}\n```\n"),
+            None
+        );
     }
 
     #[test]

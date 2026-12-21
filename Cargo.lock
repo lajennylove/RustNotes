@@ -1482,6 +1482,7 @@ name = "diagram"
 version = "0.1.0"
 dependencies = [
  "merman",
+ "serde_json",
 ]
 
 [[package]]

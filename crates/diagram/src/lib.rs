@@ -1,6 +1,9 @@
 //! Mermaid diagrams (```` ```mermaid ```` blocks) to SVG with merman.
 //! Rendering is pure Rust: no browser or JavaScript. Results are cached by
 //! source and appearance, and panics inside the renderer become errors.
+//! [`excalidraw`] draws Excalidraw scenes.
+
+pub mod excalidraw;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
