@@ -1,8 +1,9 @@
-//! `bench <vault> [--runs N] [--json FILE]`: times the index build and the MCP
+//! `bench <vault> [--runs N] [--json FILE] [--read-only]`: times the index build and the MCP
 //! tools on a vault made by `gen-vault`. Each operation runs several times
 //! (scaled by `--runs`, default 1); first / min / median are reported, and
 //! with `--json` written to FILE for `bench-compare`.
-//! Read-only apart from one note it creates and deletes.
+//! Read-only apart from one note it creates and deletes, and the index cache
+//! next to the vault; `--read-only` skips both (for a real vault).
 
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -53,10 +54,11 @@ fn report(
 }
 
 fn main() {
-    const USAGE: &str = "usage: bench <vault> [--runs N] [--json FILE]";
+    const USAGE: &str = "usage: bench <vault> [--runs N] [--json FILE] [--read-only]";
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut path = None;
     let mut json_out = None;
+    let mut read_only = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -69,13 +71,14 @@ fn main() {
                 i += 1;
                 json_out = Some(args.get(i).expect(USAGE).clone());
             }
+            "--read-only" => read_only = true,
             other if path.is_none() => path = Some(other.to_string()),
             _ => panic!("{USAGE}"),
         }
         i += 1;
     }
     let path = path.expect(USAGE);
-    run(&path);
+    run(&path, read_only);
     if let Some(file) = json_out {
         let results = RESULTS.with(|r| r.borrow().clone());
         let notes = vault::Vault::open(&path)
@@ -86,7 +89,9 @@ fn main() {
     }
 }
 
-fn run(path: &str) {
+/// With `read_only`, nothing is written in or next to the vault: the index
+/// cache goes to the temporary folder and the write tests are skipped.
+fn run(path: &str, read_only: bool) {
     let abs = std::fs::canonicalize(path).unwrap();
     let vault = vault::Vault::open(&abs).unwrap();
 
@@ -102,8 +107,13 @@ fn run(path: &str) {
         stats.list, stats.read_parse, stats.assemble, stats.link
     );
 
-    // Warm start: the cache sits next to the vault folder, never inside it.
-    let cache_file = vault.root().with_extension("rustnotes-index-cache.bin");
+    // Warm start: the cache sits next to the vault folder (or, read-only, in
+    // the temporary folder), never inside it.
+    let cache_file = if read_only {
+        std::env::temp_dir().join(format!("rustnotes-bench-{}.bin", std::process::id()))
+    } else {
+        vault.root().with_extension("rustnotes-index-cache.bin")
+    };
     let _ = std::fs::remove_file(&cache_file);
     let (_, _, saved) = index::Index::open_cached(&vault, &cache_file);
     saved.expect("save index cache");
@@ -220,7 +230,8 @@ fn run(path: &str) {
     report("app: quick switcher rank", &r, &format!("{} shown", r.3));
     drop(texts);
 
-    let note = vault.notes().into_iter().nth(1234).unwrap();
+    let notes = vault.notes();
+    let note = notes[1234.min(notes.len() - 1)].clone();
     let r = time(5, || {
         call(
             "obsidian_read_note",
@@ -228,6 +239,9 @@ fn run(path: &str) {
         )
     });
     report("read note", &r, "");
+    if read_only {
+        return;
+    }
 
     let r = time(5, || {
         call(

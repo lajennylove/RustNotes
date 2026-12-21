@@ -8,7 +8,7 @@
 use super::Shell;
 use app_core::reading;
 use app_core::styling::{self, Style};
-use gpui::{App, Context, FontStyle, HighlightStyle, Hsla, Task, WeakEntity, Window, rgb};
+use gpui::{App, Context, FontStyle, HighlightStyle, Hsla, Task, WeakEntity, Window};
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{EditorState, HoverProvider, Rope, TextDecoration};
 use std::sync::Arc;
@@ -61,17 +61,10 @@ impl Shell {
                     link.target.is_empty()
                         || app_core::links::resolve_target(&table, &link.target, &path).is_some()
                 });
-                let theme = cx.theme();
-                // The theme's link colour is close to the text colour in the
-                // default themes, so links get a clear blue of their own.
-                let link = if theme.mode.is_dark() {
-                    rgb(0x60a5fa)
-                } else {
-                    rgb(0x2563eb)
-                };
                 let looks = Looks {
-                    muted: theme.muted_foreground,
-                    link: link.into(),
+                    muted: cx.theme().muted_foreground,
+                    link: super::theme::link_color(cx),
+                    highlight: super::theme::highlight_color(cx),
                 };
                 spans
                     .into_iter()
@@ -112,6 +105,7 @@ impl Shell {
 struct Looks {
     muted: Hsla,
     link: Hsla,
+    highlight: Hsla,
 }
 
 impl Looks {
@@ -135,7 +129,7 @@ impl Looks {
                 ..Default::default()
             },
             Style::Highlight => HighlightStyle {
-                background_color: Some(Hsla::from(rgb(0xfde047)).opacity(0.5)),
+                background_color: Some(self.highlight),
                 ..Default::default()
             },
             Style::Comment => HighlightStyle {

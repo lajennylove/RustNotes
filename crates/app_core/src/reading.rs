@@ -22,6 +22,9 @@ pub struct Context<'a> {
     pub table: &'a LinkTable,
     /// The text of a vault file, for note embeds.
     pub load: &'a dyn Fn(&str) -> Option<String>,
+    /// Background of `==highlights==` as a CSS colour (`#rrggbbaa`), or the
+    /// viewer's default.
+    pub mark: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,7 +214,11 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
         edits.push((start..b.range.end, String::new()));
     }
     for h in &doc.highlights {
-        edits.push((h.start..h.start + 2, "<mark>".into()));
+        let open = match cx.mark {
+            Some(c) => format!("<mark style=\"background-color: {c}\">"),
+            None => "<mark>".into(),
+        };
+        edits.push((h.start..h.start + 2, open));
         edits.push((h.end - 2..h.end, "</mark>".into()));
     }
     for t in &doc.tags {
@@ -509,7 +516,11 @@ mod tests {
     use super::*;
 
     fn cx_with<'a>(table: &'a LinkTable, load: &'a dyn Fn(&str) -> Option<String>) -> Context<'a> {
-        Context { table, load }
+        Context {
+            table,
+            load,
+            mark: None,
+        }
     }
 
     #[test]

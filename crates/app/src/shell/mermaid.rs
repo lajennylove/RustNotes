@@ -24,12 +24,12 @@ enum Diagram {
     Failed(String),
 }
 
-type Key = (String, bool);
+type Key = (String, diagram::Look);
 
 static DIAGRAMS: LazyLock<Mutex<HashMap<Key, Diagram>>> = LazyLock::new(Default::default);
 
-fn diagram(source: &str, dark: bool, window: &mut Window, cx: &mut App) -> Diagram {
-    let key = (source.to_string(), dark);
+fn diagram(source: &str, look: diagram::Look, window: &mut Window, cx: &mut App) -> Diagram {
+    let key = (source.to_string(), look.clone());
     {
         let mut diagrams = DIAGRAMS.lock().unwrap();
         if let Some(d) = diagrams.get(&key) {
@@ -42,7 +42,7 @@ fn diagram(source: &str, dark: bool, window: &mut Window, cx: &mut App) -> Diagr
     }
     let source = source.to_string();
     let task = cx.background_spawn(async move {
-        match diagram::render(&source, dark) {
+        match diagram::render(&source, &look) {
             Ok(r) => Diagram::Ready {
                 image: Arc::new(Image::from_bytes(
                     ImageFormat::Svg,
@@ -94,8 +94,8 @@ impl MarkdownPlugin for Mermaid {
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let source = node.data::<String>().cloned().unwrap_or_default();
-        let dark = cx.theme().is_dark();
-        let state = diagram(&source, dark, window, cx);
+        let look = super::theme::diagram_look(cx);
+        let state = diagram(&source, look, window, cx);
         let theme = cx.theme();
         let row = div().w_full().flex().justify_center().py_2();
         match state {

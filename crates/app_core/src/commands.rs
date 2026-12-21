@@ -139,6 +139,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "theme:switch",
+        name: "Change theme",
+        default_keys: &[],
+    },
+    Command {
         id: "insert-template",
         name: "Templates: Insert template",
         default_keys: &[],
@@ -191,6 +196,101 @@ pub const COMMANDS: &[Command] = &[
     Command {
         id: "file-explorer:reveal-active-file",
         name: "Reveal current file in navigation",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-bold",
+        name: "Toggle bold",
+        default_keys: &[(&["Mod"], "B")],
+    },
+    Command {
+        id: "editor:toggle-italics",
+        name: "Toggle italics",
+        default_keys: &[(&["Mod"], "I")],
+    },
+    Command {
+        id: "editor:toggle-strikethrough",
+        name: "Toggle strikethrough",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-highlight",
+        name: "Toggle highlight",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-code",
+        name: "Toggle code",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-1",
+        name: "Set as heading 1",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-2",
+        name: "Set as heading 2",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-3",
+        name: "Set as heading 3",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-4",
+        name: "Set as heading 4",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-5",
+        name: "Set as heading 5",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:set-heading-6",
+        name: "Set as heading 6",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-bullet-list",
+        name: "Toggle bullet list",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-numbered-list",
+        name: "Toggle numbered list",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-checklist-status",
+        name: "Toggle checklist",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:toggle-blockquote",
+        name: "Toggle blockquote",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:insert-codeblock",
+        name: "Insert code block",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:insert-link",
+        name: "Insert Markdown link",
+        default_keys: &[(&["Mod"], "K")],
+    },
+    Command {
+        id: "rustnotes:insert-external-image",
+        name: "Insert external image",
+        default_keys: &[],
+    },
+    Command {
+        id: "editor:insert-wikilink",
+        name: "Add internal link",
         default_keys: &[],
     },
     Command {

@@ -24,6 +24,7 @@ fn main() {
 
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
+        shell::theme::init(cx);
         let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         let title = vault
             .root()

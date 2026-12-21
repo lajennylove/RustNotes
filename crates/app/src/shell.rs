@@ -14,6 +14,8 @@ mod props;
 mod reading;
 mod search;
 mod styling;
+pub mod theme;
+mod toolbar;
 
 use app_core::commands::{self, COMMANDS};
 use app_core::document::{DiskReaction, DiskState, Document, SaveOutcome};
@@ -64,6 +66,8 @@ enum Overlay {
     Palette,
     /// Pick a template to insert at the cursor.
     Template,
+    /// Pick a theme.
+    Theme,
     /// Type a new path for a note (moves it when the folder part changes).
     Rename {
         from: String,
@@ -115,6 +119,8 @@ impl Overlay {
 enum Pick {
     Open(String),
     InsertTemplate(String),
+    /// A theme by name; `None` follows the system.
+    Theme(Option<String>),
     OpenNewTab(String),
     Create(String),
     Command(&'static str),
@@ -638,6 +644,9 @@ impl Shell {
     }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.format_command(id, window, cx) {
+            return;
+        }
         match id {
             "switcher:open" => self.show_overlay(Overlay::Switcher, window, cx),
             "command-palette:open" => self.show_overlay(Overlay::Palette, window, cx),
@@ -723,6 +732,7 @@ impl Shell {
             "daily-notes:goto-prev" => self.open_daily(Some(false), window, cx),
             "daily-notes:goto-next" => self.open_daily(Some(true), window, cx),
             "insert-template" => self.open_template_picker(window, cx),
+            "theme:switch" => self.open_theme_picker(window, cx),
             "insert-current-date" => self.insert_now(false, window, cx),
             "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
@@ -782,6 +792,7 @@ impl Shell {
             Overlay::Switcher => ("Find or create a note…", String::new()),
             Overlay::Palette => ("Select a command…", String::new()),
             Overlay::Template => ("Find a template…", String::new()),
+            Overlay::Theme => ("Choose a theme…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
                 // Notes hide `.md`; other files show their extension.
@@ -854,6 +865,7 @@ impl Shell {
             Some(Overlay::Menu { .. }) => self.picks.clone(),
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
             Some(Overlay::Template) => self.template_picks(&query),
+            Some(Overlay::Theme) => self.theme_picks(&query, cx),
             Some(Overlay::ConfirmDelete { path }) => vec![
                 (
                     if files::is_note(path) {
@@ -952,6 +964,7 @@ impl Shell {
         match pick {
             Pick::Open(p) => self.open(&p, new_tab, window, cx),
             Pick::InsertTemplate(t) => self.insert_template(&t, window, cx),
+            Pick::Theme(name) => self.choose_theme(name, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => self.create_note("", &name, window, cx),
             Pick::NewNoteIn(folder) => self.create_note(&folder, "Untitled", window, cx),
@@ -1058,6 +1071,7 @@ impl Shell {
             .and_then(|t| t.path.as_deref())
             .filter(|p| self.docs.contains_key(*p))
             .map(|p| self.render_reading_view(p, cx));
+        let toolbar = self.render_toolbar(index, cx);
         let theme = cx.theme();
         let focused = index == self.workspace.active_pane;
         let tabs = pane.tabs.iter().enumerate().map(|(t, tab)| {
@@ -1138,6 +1152,37 @@ impl Shell {
                     }),
                 )
         });
+        // Source/reading switch for a note, like Obsidian's button at the
+        // end of the tab header: it shows the mode a click switches to.
+        let mode_toggle = pane
+            .active_tab()
+            .filter(|t| t.path.as_deref().is_some_and(files::is_note))
+            .map(|t| {
+                let (glyph, label) = if t.reading {
+                    ("✎", "Edit")
+                } else {
+                    ("📖", "Read")
+                };
+                div()
+                    .id(("mode-toggle", index))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .hover(|d| d.bg(theme.secondary_hover).text_color(theme.foreground))
+                    .child(glyph)
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.workspace.focus_pane(index);
+                            this.run_command("markdown:toggle-preview", window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            });
         let body = match pane.active_tab().and_then(|t| t.path.as_deref()) {
             Some(_) if canvas_view.is_some() => div()
                 .flex_1()
@@ -1157,7 +1202,15 @@ impl Shell {
                 Some(open) => div()
                     .flex_1()
                     .min_h_0()
-                    .child(Editor::new(&open.editor).h_full().bordered(false))
+                    .flex()
+                    .flex_col()
+                    .children(toolbar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(Editor::new(&open.editor).h_full().bordered(false)),
+                    )
                     // Ctrl/Cmd+click follows a link (the click has already
                     // moved the cursor onto it).
                     .on_mouse_up(
@@ -1211,7 +1264,8 @@ impl Shell {
                             .on_drop(cx.listener(move |this, d: &drag::DraggedTab, window, cx| {
                                 this.drop_tab(d, index, usize::MAX, window, cx);
                             })),
-                    ),
+                    )
+                    .children(mode_toggle),
             )
             .child(body)
             .on_mouse_down(

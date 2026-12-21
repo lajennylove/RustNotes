@@ -10,7 +10,7 @@ use app_core::reading;
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    Point, ScrollEvent, Styled, Window, div, point, prelude::FluentBuilder, px, rgb,
+    Point, ScrollEvent, Styled, Window, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{TextView, TextViewState};
@@ -413,7 +413,7 @@ impl Shell {
         let card_bg = theme.background;
         let border = theme.border;
         let color_of = |c: Option<canvas::Color>, fallback: Hsla| -> Hsla {
-            c.map_or(fallback, |c| rgb(c.rgb()).into())
+            c.map_or(fallback, |c| super::theme::canvas_color(c, cx))
         };
 
         // Edges, in view coordinates.
@@ -517,7 +517,7 @@ impl Shell {
             match &n.kind {
                 NodeKind::Group { label } => base
                     .bg(n.color.map_or(muted.opacity(0.06), |c| {
-                        Hsla::from(rgb(c.rgb())).opacity(0.08)
+                        super::theme::canvas_color(c, cx).opacity(0.08)
                     }))
                     .child(
                         div()
@@ -563,7 +563,9 @@ impl Shell {
                     } else {
                         None
                     };
-                    let tint = n.color.map(|c| Hsla::from(rgb(c.rgb())).opacity(0.07));
+                    let tint = n
+                        .color
+                        .map(|c| super::theme::canvas_color(c, cx).opacity(0.07));
                     base.bg(card_bg)
                         .overflow_hidden()
                         .child(

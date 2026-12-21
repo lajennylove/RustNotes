@@ -5,8 +5,8 @@
 use super::Shell;
 use app_core::reading::{self, Reading, Target};
 use gpui::{
-    AnyElement, AnyView, AppContext as _, Context, Entity, Hsla, ImageSource, IntoElement,
-    ListOffset, ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px, rgb,
+    AnyElement, AnyView, AppContext as _, Context, Entity, ImageSource, IntoElement, ListOffset,
+    ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{MarkdownExtensions, TaskToggleEvent, TextView, TextViewState};
@@ -17,20 +17,6 @@ use std::time::Instant;
 /// Longest note text shown in a hover preview, in bytes.
 const PREVIEW_LIMIT: usize = 6000;
 
-/// A colour per callout type (the first name of each `CALLOUT_KINDS` entry).
-fn callout_color(kind: &str) -> Hsla {
-    let hex = match kind {
-        "abstract" | "tip" => 0x06b6d4,
-        "success" => 0x22c55e,
-        "question" | "warning" => 0xf59e0b,
-        "failure" | "danger" | "bug" => 0xef4444,
-        "example" => 0x8b5cf6,
-        "quote" => 0x9ca3af,
-        _ => 0x3b82f6,
-    };
-    rgb(hex).into()
-}
-
 /// The reading view's Markdown extensions: callouts as coloured blocks,
 /// typeset math and Mermaid diagrams.
 pub(super) static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
@@ -39,8 +25,9 @@ pub(super) static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         .plugin(super::math::InlineMath)
         .plugin(super::mermaid::Mermaid);
     for names in reading::CALLOUT_KINDS {
-        let color = callout_color(names[0]);
-        ext = ext.block_surface(names[0], move |_, _| {
+        let kind = names[0];
+        ext = ext.block_surface(kind, move |_, cx| {
+            let color = super::theme::callout_color(kind, cx);
             div()
                 .px_4()
                 .py_3()
@@ -251,9 +238,11 @@ impl Shell {
                     .and_then(|abs| std::fs::read_to_string(abs).ok())
             })
         };
+        let mark = super::theme::mark_css();
         let cx = reading::Context {
             table: &table,
             load: &load,
+            mark: Some(&mark),
         };
         reading::render(text, path, &cx)
     }
