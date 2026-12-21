@@ -2,6 +2,7 @@
 //! quick switcher, command palette and status bar.
 
 mod bookmarks;
+mod canvas;
 mod drag;
 mod files;
 mod math;
@@ -20,8 +21,8 @@ use app_core::hotkeys::{KeyPress, Keymap};
 use app_core::tree::{FileTree, Row};
 use app_core::workspace::Workspace;
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
@@ -148,6 +149,8 @@ pub struct Shell {
     tree_scroll: UniformListScrollHandle,
     side: Side,
     bookmarks: bookmarks::BookmarkFile,
+    /// Open `.canvas` files, by path.
+    canvases: HashMap<String, canvas::CanvasDoc>,
     search_input: Entity<InputState>,
     search: search::SearchState,
     search_task: Option<Task<()>>,
@@ -291,6 +294,7 @@ impl Shell {
             tree_scroll: UniformListScrollHandle::new(),
             side: Side::Files,
             bookmarks: Default::default(),
+            canvases: HashMap::new(),
             search_input,
             search: Default::default(),
             search_task: None,
@@ -328,6 +332,9 @@ impl Shell {
     fn ensure_doc(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.docs.contains_key(path) {
             return true;
+        }
+        if canvas::is_canvas(path) {
+            return self.ensure_canvas(path);
         }
         let doc = match Document::open(&self.vault, path) {
             Ok(d) => d,
@@ -422,6 +429,7 @@ impl Shell {
 
     /// Saves and forgets documents no tab shows any more.
     fn release_unused_docs(&mut self) {
+        self.release_unused_canvases();
         let shown: Vec<String> = self
             .workspace
             .open_paths()
@@ -482,6 +490,7 @@ impl Shell {
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
         }
+        changed |= self.check_canvases();
         // Obsidian may change bookmarks.json while both are open.
         if self.side == Side::Bookmarks && self.sidebar {
             changed |= self.refresh_bookmarks();
@@ -1034,7 +1043,12 @@ impl Shell {
             .child(body)
     }
 
-    fn render_pane(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_pane(
+        &self,
+        index: usize,
+        canvas_view: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let pane = &self.workspace.panes[index];
         // Built first: it needs `cx` mutably, the rest borrows the theme.
         let reading_view = pane
@@ -1124,6 +1138,13 @@ impl Shell {
                 )
         });
         let body = match pane.active_tab().and_then(|t| t.path.as_deref()) {
+            Some(_) if canvas_view.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(canvas_view)
+                .into_any_element(),
             Some(_) if reading_view.is_some() => div()
                 .flex_1()
                 .min_h_0()
@@ -1388,7 +1409,14 @@ impl Render for Shell {
             .shown
             .then(|| self.render_right_sidebar(cx).into_any_element());
         let panes: Vec<_> = (0..self.workspace.panes.len())
-            .map(|i| self.render_pane(i, cx).into_any_element())
+            .map(|i| {
+                let canvas_view = self.workspace.panes[i]
+                    .active_tab()
+                    .and_then(|t| t.path.clone())
+                    .filter(|p| self.canvases.contains_key(p))
+                    .map(|p| self.render_canvas(&p, cx));
+                self.render_pane(i, canvas_view, cx).into_any_element()
+            })
             .collect();
         let theme = cx.theme();
         div()

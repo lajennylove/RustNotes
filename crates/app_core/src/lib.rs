@@ -3,6 +3,7 @@
 
 pub mod backlinks;
 pub mod bookmarks;
+pub mod canvas;
 pub mod commands;
 pub mod daily;
 pub mod document;

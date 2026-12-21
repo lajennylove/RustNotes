@@ -33,7 +33,7 @@ fn callout_color(kind: &str) -> Hsla {
 
 /// The reading view's Markdown extensions: callouts as coloured blocks, and
 /// typeset math.
-static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+pub(super) static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     let mut ext = MarkdownExtensions::default()
         .plugin(super::math::DisplayMath)
         .plugin(super::math::InlineMath);
@@ -53,7 +53,9 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
 });
 
 /// Maps `rn:file/` image URLs to files in the vault.
-fn image_resolver(root: PathBuf) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
+pub(super) fn image_resolver(
+    root: PathBuf,
+) -> impl Fn(&SharedUri) -> ImageSource + Send + Sync + 'static {
     move |uri| match reading::parse_url(uri.as_ref()) {
         Target::File { path, .. } => {
             let mut abs = root.clone();
@@ -77,7 +79,7 @@ fn top_block(markdown: &str, offset: usize) -> Option<usize> {
     after.unwrap_or(children.len()).checked_sub(1)
 }
 
-fn is_image(path: &str) -> bool {
+pub(super) fn is_image(path: &str) -> bool {
     let ext = path
         .rsplit_once('.')
         .map_or("", |(_, e)| e)
@@ -231,7 +233,7 @@ impl Shell {
         }
     }
 
-    fn render_reading(&self, path: &str, text: &str) -> Reading {
+    pub(super) fn render_reading(&self, path: &str, text: &str) -> Reading {
         let table = resolve::LinkTable::new(self.live.files().into_iter().map(|f| f.rel));
         let vault = self.vault.clone();
         // Embedded notes: the open (maybe unsaved) text, else the file.
