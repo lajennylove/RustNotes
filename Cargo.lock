@@ -4288,10 +4288,14 @@ dependencies = [
 name = "mcp"
 version = "0.1.0"
 dependencies = [
+ "app_core",
  "base64 0.22.1",
+ "bases",
+ "dql",
  "live",
  "ofm",
  "rayon",
+ "regex",
  "resolve",
  "serde",
  "serde_json",

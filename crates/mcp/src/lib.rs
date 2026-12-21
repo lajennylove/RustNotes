@@ -9,6 +9,7 @@
 
 mod args;
 pub mod error;
+pub mod extra;
 mod folders;
 pub mod fs;
 pub mod tags;
@@ -34,7 +35,7 @@ pub mod http;
 
 pub(crate) const PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "Use obsidian_list_vaults when a vault id is unknown. All paths are relative to an explicitly configured vault. Read a note and use its etag before editing when concurrent changes are possible. Deleted notes are kept under .obsidian-mcp/trash.";
+const INSTRUCTIONS: &str = "Use obsidian_list_vaults when a vault id is unknown. All paths are relative to an explicitly configured vault. Read a note and use its etag before editing when concurrent changes are possible. Deleted notes are kept under .obsidian-mcp/trash. The read-only rustnotes_* tools run Dataview queries and Bases views and list backlinks.";
 
 /// The tool definitions (`tools/list`), exactly as obsidian-mcp 2.0.1 publishes them.
 pub fn tool_definitions() -> &'static Vec<Value> {
@@ -43,9 +44,19 @@ pub fn tool_definitions() -> &'static Vec<Value> {
         .get_or_init(|| serde_json::from_str(include_str!("tools.json")).expect("valid tools.json"))
 }
 
+/// Every tool served: obsidian-mcp's, then RustNotes' own (`rustnotes_*`).
+pub fn all_tool_definitions() -> Vec<Value> {
+    tool_definitions()
+        .iter()
+        .chain(extra::definitions())
+        .cloned()
+        .collect()
+}
+
 fn tool_title(name: &str) -> &str {
     tool_definitions()
         .iter()
+        .chain(extra::definitions())
         .find(|t| t["name"] == name)
         .and_then(|t| t["title"].as_str())
         .unwrap_or(name)
@@ -54,6 +65,8 @@ fn tool_title(name: &str) -> &str {
 #[derive(Debug)]
 pub struct Server {
     vaults: BTreeMap<String, VaultFs>,
+    /// Data for the `rustnotes_query_*` tools, per vault.
+    queries: extra::QueryCache,
 }
 
 fn valid_vault_id(id: &str) -> bool {
@@ -115,7 +128,10 @@ impl Server {
                 },
             );
         }
-        Ok(Self { vaults: map })
+        Ok(Self {
+            vaults: map,
+            queries: Default::default(),
+        })
     }
 
     /// Loads every note into memory on background threads, so the first search
@@ -188,6 +204,9 @@ impl Server {
         let ctx = tools::Ctx {
             vaults: &self.vaults,
         };
+        if extra::is_extra(name) {
+            return Self::tool_result(name, extra::call(&ctx, &self.queries, name, arguments));
+        }
         if !tool_definitions().iter().any(|t| t["name"] == name) {
             return json!({
                 "content": [{ "type": "text", "text": format!("Tool {name} not found") }],
@@ -322,7 +341,7 @@ impl Server {
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+            "tools/list" => Ok(json!({ "tools": all_tool_definitions() })),
             "tools/call" => match params["name"].as_str() {
                 Some(name) => Ok(self.call_tool(name, &params["arguments"])),
                 None => Err((-32602, "Missing tool name".to_string())),

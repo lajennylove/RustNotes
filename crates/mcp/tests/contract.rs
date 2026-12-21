@@ -168,7 +168,15 @@ fn json_rpc_handshake_and_errors() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    // obsidian-mcp's 12 first, unchanged, then RustNotes' own.
+    assert_eq!(&tools[..12], &mcp::tool_definitions()[..]);
+    assert!(
+        tools[12..]
+            .iter()
+            .all(|t| t["name"].as_str().unwrap().starts_with("rustnotes_"))
+    );
+    assert_eq!(tools.len(), 15);
 
     let bad: Value = serde_json::from_str(
         &server
