@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds target/release/RustNotes.app on macOS: the release binary, the
 # Info.plist and the icon, so Finder and the Dock show the RustNotes icon.
-# (Signing and notarization come with the packaging phase.)
+# scripts/package-macos.sh builds on this: version, signing, DMG.
 #
 #   cargo build --release -p app && scripts/bundle-macos.sh
 set -euo pipefail
