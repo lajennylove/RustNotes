@@ -144,6 +144,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "app:open-settings",
+        name: "Open settings (hotkeys)",
+        default_keys: &[(&["Mod"], ",")],
+    },
+    Command {
         id: "theme:switch",
         name: "Change theme",
         default_keys: &[],

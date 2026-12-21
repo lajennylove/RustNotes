@@ -1,8 +1,12 @@
 //! Hotkeys: defaults from [`crate::commands`], overridden by the vault's
-//! `.obsidian/hotkeys.json` (read only; RustNotes never rewrites it).
+//! `.obsidian/hotkeys.json`, the same file Obsidian uses, so both apps share
+//! the user's hotkeys.
 //!
 //! `hotkeys.json` maps a command id to a list of `{"modifiers": [...],
-//! "key": "..."}`; an empty list removes the default hotkey.
+//! "key": "..."}`; an empty list removes the default hotkey. `Mod` is Ctrl
+//! on Windows and Linux and Cmd on macOS, so one file works everywhere;
+//! [`Hotkey::from_press`] records keys that way. [`write_override`] edits
+//! the file for the hotkeys editor: only the changed command's entry.
 
 use crate::commands::COMMANDS;
 use std::collections::HashMap;
@@ -55,6 +59,7 @@ impl Hotkey {
             "arrowright" => "→".to_string(),
             "arrowup" => "↑".to_string(),
             "arrowdown" => "↓".to_string(),
+            " " => "Space".to_string(),
             k if k.chars().count() == 1 => k.to_uppercase(),
             k => {
                 let mut c = k.chars();
@@ -65,6 +70,53 @@ impl Hotkey {
         };
         parts.push(key);
         parts.join("+")
+    }
+
+    /// A hotkey from a key press, portable across platforms: the
+    /// platform's main modifier (Ctrl, or Cmd on macOS) becomes `Mod`.
+    /// `None` for a lone modifier key.
+    pub fn from_press(press: &KeyPress, mac: bool) -> Option<Hotkey> {
+        if is_modifier_key(&press.key) || press.key.is_empty() {
+            return None;
+        }
+        let (mod_key, ctrl, meta) = if mac {
+            (press.meta, press.ctrl, false)
+        } else {
+            (press.ctrl, false, press.meta)
+        };
+        Some(Hotkey {
+            mod_key,
+            ctrl,
+            meta,
+            alt: press.alt,
+            shift: press.shift,
+            key: press.key.to_lowercase(),
+        })
+    }
+
+    /// The same key combination on `mac` (or not), after resolving `Mod`.
+    pub fn same_keys(&self, other: &Hotkey, mac: bool) -> bool {
+        self.resolve(mac) == other.resolve(mac)
+            && self.alt == other.alt
+            && self.shift == other.shift
+            && self.key == other.key
+    }
+
+    /// Obsidian's JSON form: `{"modifiers": ["Mod", "Shift"], "key": "K"}`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut mods = Vec::new();
+        for (on, name) in [
+            (self.mod_key, "Mod"),
+            (self.ctrl, "Ctrl"),
+            (self.meta, "Meta"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+        ] {
+            if on {
+                mods.push(name);
+            }
+        }
+        serde_json::json!({ "modifiers": mods, "key": obsidian_key(&self.key) })
     }
 
     /// `(ctrl, meta)` with `Mod` resolved for the platform.
@@ -86,6 +138,72 @@ pub struct KeyPress {
     pub shift: bool,
     /// Same normalisation as [`Hotkey::key`].
     pub key: String,
+}
+
+/// Key names of modifier keys on their own (not a hotkey).
+fn is_modifier_key(key: &str) -> bool {
+    matches!(
+        key,
+        "control"
+            | "ctrl"
+            | "shift"
+            | "alt"
+            | "meta"
+            | "platform"
+            | "cmd"
+            | "command"
+            | "super"
+            | "win"
+            | "function"
+            | "fn"
+            | "capslock"
+            | "os"
+    )
+}
+
+/// A normalised key name as Obsidian writes it (the browser's
+/// `KeyboardEvent.key`): `S`, `ArrowLeft`, `PageUp`, `F5`, `Tab`, ` `.
+pub fn obsidian_key(key: &str) -> String {
+    match key {
+        "space" => " ".into(),
+        "arrowleft" => "ArrowLeft".into(),
+        "arrowright" => "ArrowRight".into(),
+        "arrowup" => "ArrowUp".into(),
+        "arrowdown" => "ArrowDown".into(),
+        "pageup" => "PageUp".into(),
+        "pagedown" => "PageDown".into(),
+        k if k.chars().count() == 1 => k.to_uppercase(),
+        k => {
+            let mut c = k.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// Rewrites `hotkeys.json` (`text`, or none yet) with `command`'s hotkeys
+/// set to `keys`, or removed when `keys` is `None` (back to the default).
+/// Other entries, unknown ones included, keep their order; the result is
+/// written as Obsidian does (`JSON.stringify(data, null, 2)`).
+pub fn write_override(text: Option<&str>, command: &str, keys: Option<&[Hotkey]>) -> String {
+    let mut map = text
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+        .and_then(|v| match v {
+            serde_json::Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+    match keys {
+        Some(keys) => {
+            let list = keys.iter().map(Hotkey::to_json).collect();
+            map.insert(command.to_string(), serde_json::Value::Array(list));
+        }
+        None => {
+            map.shift_remove(command);
+        }
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +250,32 @@ impl Keymap {
 
     pub fn hotkeys(&self, command: &str) -> &[Hotkey] {
         self.bindings.get(command).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `command`'s hotkeys differ from its defaults.
+    pub fn is_custom(&self, command: &str) -> bool {
+        COMMANDS
+            .iter()
+            .find(|c| c.id == command)
+            .is_some_and(|c| c.default_hotkeys() != self.hotkeys(command))
+    }
+
+    /// Other commands bound to the same keys as `hotkey`.
+    pub fn conflicts(&self, hotkey: &Hotkey, except: &str) -> Vec<&'static str> {
+        COMMANDS
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| *id != except)
+            .filter(|id| {
+                self.hotkeys(id)
+                    .iter()
+                    .any(|h| h.same_keys(hotkey, self.mac))
+            })
+            .collect()
+    }
+
+    pub fn is_mac(&self) -> bool {
+        self.mac
     }
 
     /// The command bound to a key press, if any.
@@ -213,5 +357,40 @@ mod tests {
             k.lookup(&press(true, false, false, "o")),
             Some("switcher:open")
         );
+    }
+
+    #[test]
+    fn recorded_keys_are_portable_and_written_like_obsidian() {
+        let ctrl_s = Hotkey::from_press(&press(true, false, false, "s"), false).unwrap();
+        let cmd_s = Hotkey::from_press(&press(false, true, false, "s"), true).unwrap();
+        assert_eq!(ctrl_s, cmd_s, "Ctrl+S on Windows is Cmd+S on macOS");
+        assert_eq!(
+            ctrl_s.to_json(),
+            serde_json::json!({"modifiers": ["Mod"], "key": "S"})
+        );
+        assert!(Hotkey::from_press(&press(true, false, false, "control"), false).is_none());
+        let left = Hotkey::from_press(&press(true, false, true, "arrowleft"), false).unwrap();
+        assert_eq!(left.to_json()["key"], "ArrowLeft");
+
+        let before = "{\n  \"zz:unknown\": [],\n  \"switcher:open\": []\n}";
+        let out = write_override(
+            Some(before),
+            "editor:save-file",
+            Some(std::slice::from_ref(&ctrl_s)),
+        );
+        assert_eq!(
+            out,
+            "{\n  \"zz:unknown\": [],\n  \"switcher:open\": [],\n  \"editor:save-file\": [\n    {\n      \"modifiers\": [\n        \"Mod\"\n      ],\n      \"key\": \"S\"\n    }\n  ]\n}"
+        );
+        let reset = write_override(Some(&out), "switcher:open", None);
+        assert!(!reset.contains("switcher:open") && reset.contains("zz:unknown"));
+
+        let (k, _) = Keymap::new(Some(&out), false);
+        assert!(k.is_custom("switcher:open"));
+        assert!(!k.is_custom("editor:save-file"), "same as the default");
+        let ctrl_o = Hotkey::new(&["Mod"], "O");
+        assert_eq!(k.conflicts(&ctrl_o, "x"), Vec::<&str>::new());
+        let (d, _) = Keymap::new(None, false);
+        assert_eq!(d.conflicts(&ctrl_o, "x"), vec!["switcher:open"]);
     }
 }

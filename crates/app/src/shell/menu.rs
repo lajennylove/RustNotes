@@ -252,9 +252,9 @@ fn preferences_menu(
         menu
     })
     .item(
-        PopupMenuItem::new("Hotkeys and commands…").on_click(move |_, window, cx| {
+        PopupMenuItem::new("Hotkeys…").on_click(move |_, window, cx| {
             let _ = palette.update(cx, |shell, cx| {
-                shell.run_command("command-palette:open", window, cx)
+                shell.run_command("app:open-settings", window, cx)
             });
         }),
     )

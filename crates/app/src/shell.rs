@@ -15,6 +15,7 @@ mod periodic;
 mod props;
 mod reading;
 mod search;
+mod shortcuts;
 mod styling;
 pub mod theme;
 mod toolbar;
@@ -183,6 +184,7 @@ pub struct Shell {
     sidebar: bool,
     right: panes::RightSidebar,
     graphs: graphview::Graphs,
+    shortcuts: Option<shortcuts::Shortcuts>,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -197,6 +199,7 @@ fn key_press(event: &KeyDownEvent) -> KeyPress {
     let key = match k.key.as_str() {
         "left" => "arrowleft",
         "right" => "arrowright",
+        "space" => " ",
         "up" => "arrowup",
         "down" => "arrowdown",
         other => other,
@@ -324,6 +327,7 @@ impl Shell {
             sidebar: true,
             right: Default::default(),
             graphs: Default::default(),
+            shortcuts: None,
             notes,
             _subscriptions: subscriptions,
         };
@@ -740,6 +744,7 @@ impl Shell {
             "insert-template" => self.open_template_picker(window, cx),
             "theme:switch" => self.open_theme_picker(window, cx),
             "app:open-vault" => crate::windows::open_manager(None, cx),
+            "app:open-settings" => self.open_shortcuts(window, cx),
             "insert-current-date" => self.insert_now(false, window, cx),
             "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
@@ -752,6 +757,13 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let press = key_press(event);
+        if self.shortcuts.is_some() {
+            if self.shortcuts_key(&press, window, cx) {
+                cx.stop_propagation();
+            }
+            // No commands while hotkeys are being edited.
+            return;
+        }
         if self.overlay.is_some() {
             let plain = !press.ctrl && !press.meta && !press.alt;
             match press.key.as_str() {
@@ -1547,5 +1559,8 @@ impl Render for Shell {
             )
             .child(self.render_status(cx))
             .when(self.overlay.is_some(), |d| d.child(self.render_overlay(cx)))
+            .when(self.shortcuts.is_some(), |d| {
+                d.child(self.render_shortcuts(cx))
+            })
     }
 }
