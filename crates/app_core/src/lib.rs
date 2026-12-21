@@ -6,6 +6,7 @@ pub mod backlinks;
 pub mod bookmarks;
 pub mod canvas;
 pub mod commands;
+pub mod csstheme;
 pub mod daily;
 pub mod document;
 pub mod format;

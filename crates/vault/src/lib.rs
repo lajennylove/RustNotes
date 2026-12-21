@@ -214,6 +214,41 @@ impl Vault {
         }
     }
 
+    /// Names of the themes installed in `.obsidian/themes/` (folders
+    /// holding a `theme.css`), sorted. Read only.
+    pub fn theme_names(&self) -> Vec<String> {
+        let Ok(dir) = fs::read_dir(self.root.join(".obsidian").join("themes")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = dir
+            .flatten()
+            .filter(|e| e.path().join("theme.css").is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// `.obsidian/themes/<name>/theme.css`, for a name from
+    /// [`Vault::theme_names`]. Read only.
+    pub fn read_theme_css(&self, name: &str) -> Result<String> {
+        if name.is_empty()
+            || name.starts_with('.')
+            || name.contains(['/', '\\', ':'])
+            || name.contains("..")
+        {
+            return Err(VaultError::InvalidPath(format!("theme {name}")));
+        }
+        let path = self
+            .root
+            .join(".obsidian")
+            .join("themes")
+            .join(name)
+            .join("theme.css");
+        Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+    }
+
     /// Replaces `.obsidian/<name>` atomically if it still has etag
     /// `if_match` (`None`: it must not exist yet). Returns the new etag.
     pub fn write_config(&self, name: &str, bytes: &[u8], if_match: Option<&str>) -> Result<String> {

@@ -3,6 +3,9 @@
 //! `app_core::settings` (OS state folder); with none, the app follows the
 //! system's light or dark appearance. Colours that the app draws itself
 //! (links, callouts, canvas colours, diagrams) come from the active theme.
+//! A vault's installed Obsidian themes (`.obsidian/themes/*/theme.css`) are
+//! imported too, through their CSS variables (`app_core::csstheme`), when
+//! its window opens; they are listed as "<Name> Light"/"<Name> Dark".
 
 use super::{Overlay, Pick, Shell};
 use app_core::settings::{self, Settings};
@@ -75,6 +78,53 @@ fn apply(name: Option<&str>, cx: &mut App) -> bool {
 }
 
 impl Shell {
+    /// Imports the vault's Obsidian themes on the background executor and
+    /// registers them; re-applies the saved choice if it is one of them.
+    pub(super) fn load_vault_themes(&mut self, cx: &mut Context<Self>) {
+        let vault = self.vault.clone();
+        cx.spawn(async move |this, cx| {
+            let sets: Vec<String> = cx
+                .background_executor()
+                .spawn(async move {
+                    vault
+                        .theme_names()
+                        .into_iter()
+                        .filter_map(|name| {
+                            let css = vault.read_theme_css(&name).ok()?;
+                            let imported = app_core::csstheme::parse(&css);
+                            app_core::csstheme::theme_json(&name, &imported)
+                        })
+                        .collect()
+                })
+                .await;
+            if sets.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                for json in &sets {
+                    if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(json) {
+                        eprintln!("vault theme: {e}");
+                    }
+                }
+                let saved = saved_theme();
+                if let Some(name) = saved
+                    && ThemeRegistry::global(cx)
+                        .themes()
+                        .contains_key(name.as_str())
+                    && cx.theme().theme_name().as_ref() != name.as_str()
+                {
+                    apply(Some(&name), cx);
+                    for open in this.docs.values_mut() {
+                        open.restyle = true;
+                        open.reading = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_overlay(Overlay::Theme, window, cx);
     }
@@ -208,5 +258,41 @@ pub(super) fn canvas_color(c: app_core::canvas::Color, cx: &App) -> Hsla {
         Color::Preset(5) => t.cyan,
         Color::Preset(6) => t.magenta,
         other => gpui::rgb(other.rgb()).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every colour key the importer writes is one gpui-component knows:
+    /// an unknown key would be dropped without a word.
+    #[test]
+    fn imported_themes_load_in_gpui_component() {
+        let css = ".theme-dark { --background-primary: #101010; --text-normal: #eee; \
+                   --background-secondary: #202020; --text-muted: #999; \
+                   --interactive-accent: #7f6df2; --text-on-accent: #fff; \
+                   --background-modifier-border: #333; --background-modifier-hover: #ffffff10; \
+                   --text-selection: #7f6df240; --text-accent: #8a5cf5; --color-red: #e93147; \
+                   --color-green: #08b94e; --color-blue: #086ddd; --color-yellow: #e0ac00; \
+                   --color-purple: #7852ee; --color-cyan: #00bfbc; --color-orange: #ec7500; \
+                   --divider-color: #222; --titlebar-background: #111; \
+                   --status-bar-background: #121212; --scrollbar-thumb-bg: #444; \
+                   --scrollbar-active-thumb-bg: #555; --table-border-color: #333; \
+                   --background-secondary-alt: #151515; --interactive-normal: #2a2a2a; \
+                   --interactive-hover: #303030; --interactive-accent-hover: #8f7ff5; \
+                   --background-modifier-active-hover: #7f6df230; --caret-color: #fff; \
+                   --text-error: #fb464c; --text-success: #44cf6e; --text-warning: #e9973f }";
+        let json = app_core::csstheme::theme_json("T", &app_core::csstheme::parse(css)).unwrap();
+        let set: gpui_component::ThemeSet = serde_json::from_str(&json).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let written = written["themes"][0]["colors"].as_object().unwrap().clone();
+        assert!(written.len() > 50, "{}", written.len());
+        let back = serde_json::to_value(&set.themes[0].colors).unwrap();
+        for (key, value) in written {
+            assert_eq!(
+                back.get(&key),
+                Some(&value),
+                "{key} is not a gpui-component colour"
+            );
+        }
     }
 }

@@ -402,6 +402,7 @@ impl Shell {
         } else {
             shell.rebuild_tree_in_background(cx);
         }
+        shell.load_vault_themes(cx);
         shell.restore_session(window, cx);
         shell.focus.focus(window, cx);
         shell.focus_active_editor(window, cx);
