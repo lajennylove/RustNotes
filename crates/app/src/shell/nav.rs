@@ -66,7 +66,7 @@ impl Shell {
             }
             None => {
                 let path = links::new_note_path(raw);
-                if let Err(e) = self.create_at(&path) {
+                if let Err(e) = self.create_at(&path, b"") {
                     self.status = Some(e.into());
                     cx.notify();
                     return;
@@ -85,7 +85,7 @@ impl Shell {
     }
 
     /// Creates an empty note (and its folders) for an unresolved link.
-    fn create_at(&mut self, path: &str) -> Result<(), String> {
+    pub(super) fn create_at(&mut self, path: &str, content: &[u8]) -> Result<(), String> {
         if let Some(i) = path.rfind('/') {
             let folder = &path[..i];
             let exists = self
@@ -98,7 +98,7 @@ impl Shell {
             }
         }
         self.vault
-            .create(path, b"")
+            .create(path, content)
             .map_err(|e| format!("Cannot create {path}: {e}"))?;
         self.live.refresh_paths(&[path]);
         self.rebuild_tree();

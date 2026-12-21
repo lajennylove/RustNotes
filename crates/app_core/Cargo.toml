@@ -7,8 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Dates for Daily notes and Templates (MIT or Unlicense).
+jiff = "0.2.46"
 ofm.workspace = true
 rayon.workspace = true
+regex.workspace = true
 resolve.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -3,13 +3,16 @@
 
 pub mod backlinks;
 pub mod commands;
+pub mod daily;
 pub mod document;
 pub mod fuzzy;
 pub mod hotkeys;
 pub mod links;
+pub mod moment;
 pub mod properties;
 pub mod reading;
 pub mod session;
 pub mod styling;
+pub mod templates;
 pub mod tree;
 pub mod workspace;

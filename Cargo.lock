@@ -209,6 +209,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "jiff 0.2.46",
  "live",
  "lsp-types",
  "markdown",
@@ -226,8 +227,10 @@ dependencies = [
 name = "app_core"
 version = "0.1.0"
 dependencies = [
+ "jiff 0.2.46",
  "ofm",
  "rayon",
+ "regex",
  "resolve",
  "serde_json",
  "sha2 0.10.9",

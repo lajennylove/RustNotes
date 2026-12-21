@@ -6,6 +6,7 @@ mod files;
 mod math;
 mod nav;
 mod panes;
+mod periodic;
 mod props;
 mod reading;
 mod search;
@@ -58,6 +59,8 @@ struct OpenDoc {
 enum Overlay {
     Switcher,
     Palette,
+    /// Pick a template to insert at the cursor.
+    Template,
     /// Type a new path for a note (moves it when the folder part changes).
     Rename {
         from: String,
@@ -108,6 +111,7 @@ impl Overlay {
 #[derive(Debug, Clone)]
 enum Pick {
     Open(String),
+    InsertTemplate(String),
     OpenNewTab(String),
     Create(String),
     Command(&'static str),
@@ -693,6 +697,12 @@ impl Shell {
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
             "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
+            "daily-notes" => self.open_daily(None, window, cx),
+            "daily-notes:goto-prev" => self.open_daily(Some(false), window, cx),
+            "daily-notes:goto-next" => self.open_daily(Some(true), window, cx),
+            "insert-template" => self.open_template_picker(window, cx),
+            "insert-current-date" => self.insert_now(false, window, cx),
+            "insert-current-time" => self.insert_now(true, window, cx),
             "global-search:open" => self.open_search(window, cx),
             "editor:follow-link" => self.follow_link(false, window, cx),
             "editor:open-link-in-new-leaf" => self.follow_link(true, window, cx),
@@ -749,6 +759,7 @@ impl Shell {
         let (placeholder, value) = match &kind {
             Overlay::Switcher => ("Find or create a note…", String::new()),
             Overlay::Palette => ("Select a command…", String::new()),
+            Overlay::Template => ("Find a template…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
                 // Notes hide `.md`; other files show their extension.
@@ -820,6 +831,7 @@ impl Shell {
             // The menu's entries are set when it opens.
             Some(Overlay::Menu { .. }) => self.picks.clone(),
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
+            Some(Overlay::Template) => self.template_picks(&query),
             Some(Overlay::ConfirmDelete { path }) => vec![
                 (
                     if files::is_note(path) {
@@ -917,6 +929,7 @@ impl Shell {
         self.overlay = None;
         match pick {
             Pick::Open(p) => self.open(&p, new_tab, window, cx),
+            Pick::InsertTemplate(t) => self.insert_template(&t, window, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => self.create_note("", &name, window, cx),
             Pick::NewNoteIn(folder) => self.create_note(&folder, "Untitled", window, cx),

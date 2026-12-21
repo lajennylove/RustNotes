@@ -104,6 +104,36 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "daily-notes",
+        name: "Daily notes: Open today's daily note",
+        default_keys: &[],
+    },
+    Command {
+        id: "daily-notes:goto-prev",
+        name: "Daily notes: Open previous daily note",
+        default_keys: &[],
+    },
+    Command {
+        id: "daily-notes:goto-next",
+        name: "Daily notes: Open next daily note",
+        default_keys: &[],
+    },
+    Command {
+        id: "insert-template",
+        name: "Templates: Insert template",
+        default_keys: &[],
+    },
+    Command {
+        id: "insert-current-date",
+        name: "Templates: Insert current date",
+        default_keys: &[],
+    },
+    Command {
+        id: "insert-current-time",
+        name: "Templates: Insert current time",
+        default_keys: &[],
+    },
+    Command {
         id: "outline:open",
         name: "Outline: Show outline",
         default_keys: &[],
