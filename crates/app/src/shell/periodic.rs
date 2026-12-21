@@ -7,6 +7,7 @@ use super::{Overlay, Pick, Shell};
 use app_core::daily::DailySettings;
 use app_core::fuzzy;
 use app_core::templates::TemplateSettings;
+use app_core::unique::UniqueSettings;
 use gpui::{Context, SharedString, Window};
 use jiff::Zoned;
 use jiff::civil::DateTime;
@@ -71,6 +72,35 @@ impl Shell {
                 cx.notify();
                 return;
             }
+        }
+        self.open(&path, false, window, cx);
+    }
+
+    /// Unique note creator: a new note named by the time (settings in
+    /// `.obsidian/zk-prefixer.json`), from its template if one is set.
+    pub(super) fn create_unique(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = UniqueSettings::load(self.vault.root());
+        let now = Zoned::now().datetime();
+        let vault = self.vault.clone();
+        let path = settings.path_for(now, &|p| vault.resolve(p).is_ok_and(|a| a.exists()));
+        let content = match &settings.template {
+            Some(t) => match self.vault.read(t) {
+                Ok(c) => TemplateSettings::load(self.vault.root()).fill(
+                    &String::from_utf8_lossy(&c.bytes),
+                    &note_title(&path),
+                    now,
+                ),
+                Err(_) => {
+                    self.status = Some(format!("Unique note template {t} was not found.").into());
+                    String::new()
+                }
+            },
+            None => String::new(),
+        };
+        if let Err(e) = self.create_at(&path, content.as_bytes()) {
+            self.status = Some(e.into());
+            cx.notify();
+            return;
         }
         self.open(&path, false, window, cx);
     }

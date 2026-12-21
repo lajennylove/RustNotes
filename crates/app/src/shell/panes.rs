@@ -1,11 +1,12 @@
 //! The right sidebar: Outline, Backlinks and Outgoing links of the active
-//! note (Obsidian's panes of the same names).
+//! note, and the vault's Tags (Obsidian's panes of the same names).
 //!
 //! Backlinks need every note, so they are worked out on the background
 //! executor, from `live`'s cached texts, each note parsed once per version.
 
 use super::Shell;
 use app_core::backlinks::{self, Backlinks, Note};
+use app_core::tags::{self, TagRow};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement as _, Styled, Task, Window, div,
@@ -25,6 +26,7 @@ pub(super) enum Pane {
     Outline,
     Backlinks,
     Links,
+    Tags,
     Graph,
 }
 
@@ -34,14 +36,21 @@ impl Pane {
             Pane::Outline => "outline",
             Pane::Backlinks => "backlinks",
             Pane::Links => "links",
+            Pane::Tags => "tags",
             Pane::Graph => "graph",
         }
     }
 
     pub(super) fn from_name(name: &str) -> Option<Self> {
-        [Pane::Outline, Pane::Backlinks, Pane::Links, Pane::Graph]
-            .into_iter()
-            .find(|p| p.name() == name)
+        [
+            Pane::Outline,
+            Pane::Backlinks,
+            Pane::Links,
+            Pane::Tags,
+            Pane::Graph,
+        ]
+        .into_iter()
+        .find(|p| p.name() == name)
     }
 }
 
@@ -65,6 +74,9 @@ pub(super) struct RightSidebar {
     parsed: Arc<Mutex<Parsed>>,
     /// The active note's parse, keyed by path and a hash of its text.
     active: Option<(String, u64, Arc<ofm::Document>)>,
+    /// The tag tree as of a vault generation, and its job.
+    tags: Option<(u64, Arc<Vec<TagRow>>)>,
+    tags_task: Option<(u64, Task<()>)>,
 }
 
 impl Default for RightSidebar {
@@ -76,6 +88,8 @@ impl Default for RightSidebar {
             task: None,
             parsed: Default::default(),
             active: None,
+            tags: None,
+            tags_task: None,
         }
     }
 }
@@ -90,6 +104,10 @@ impl Shell {
     /// Starts working out backlinks when the active note or the vault
     /// changed while the Backlinks pane is shown.
     pub(super) fn prepare_panes(&mut self, cx: &mut Context<Self>) {
+        if self.right.shown && self.right.pane == Pane::Tags {
+            self.prepare_tags(cx);
+            return;
+        }
         if !self.right.shown || self.right.pane != Pane::Backlinks {
             return;
         }
@@ -149,6 +167,91 @@ impl Shell {
         ));
     }
 
+    /// Counts the vault's tags on the background executor when the vault
+    /// changed.
+    fn prepare_tags(&mut self, cx: &mut Context<Self>) {
+        let generation = self.live.generation();
+        if self
+            .right
+            .tags
+            .as_ref()
+            .is_some_and(|(g, _)| *g == generation)
+            || self
+                .right
+                .tags_task
+                .as_ref()
+                .is_some_and(|(g, _)| *g == generation)
+        {
+            return;
+        }
+        let live = self.live.clone();
+        let parsed = self.right.parsed.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let rows = cx
+                .background_executor()
+                .spawn(async move {
+                    let notes = parse_all(&live, &parsed);
+                    tags::tree(notes.iter().map(|n| n.doc.all_tags()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .right
+                    .tags_task
+                    .as_ref()
+                    .is_some_and(|(g, _)| *g == generation)
+                {
+                    this.right.tags_task = None;
+                }
+                this.right.tags = Some((generation, Arc::new(rows)));
+                cx.notify();
+            });
+        });
+        self.right.tags_task = Some((generation, task));
+    }
+
+    fn render_tags(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, rows)) = self.right.tags.clone() else {
+            return self.empty("Counting tags…", cx);
+        };
+        if rows.is_empty() {
+            return self.empty("No tags in this vault.", cx);
+        }
+        let theme = cx.theme();
+        let mut list = div().flex().flex_col().pt_1();
+        for (i, row) in rows.iter().enumerate() {
+            let tag = row.tag.clone();
+            list = list.child(
+                div()
+                    .id(("tag-row", i))
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .pl(px(6. + 14. * row.depth as f32))
+                    .pr_2()
+                    .py(px(3.))
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.secondary))
+                    .child(div().truncate().child(format!("#{}", row.name)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(row.notes.to_string()),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.search_tag(&tag, window, cx)
+                        }),
+                    ),
+            );
+        }
+        list.into_any_element()
+    }
+
     /// The active note's parse, redone only when its text changed.
     fn active_doc(&mut self) -> Option<(String, Arc<ofm::Document>)> {
         let path = self.workspace.active_path()?.to_string();
@@ -180,6 +283,7 @@ impl Shell {
         let active = self.active_doc();
         let pane = self.right.pane;
         let body: AnyElement = match (pane, &active) {
+            (Pane::Tags, _) => self.render_tags(cx),
             (_, None) => self.empty("No note is open.", cx),
             (Pane::Graph, Some(_)) => self.render_graph(super::graphview::Which::Local, cx),
             (Pane::Outline, Some((path, doc))) => self.render_outline(path, doc, cx),
@@ -192,7 +296,7 @@ impl Shell {
             let on = pane == which;
             div()
                 .id(id)
-                .px_3()
+                .px_2()
                 .py_1()
                 .text_sm()
                 .rounded_sm()
@@ -223,6 +327,7 @@ impl Shell {
                     .child(tab("pane-outline", "Outline", Pane::Outline))
                     .child(tab("pane-backlinks", "Backlinks", Pane::Backlinks))
                     .child(tab("pane-links", "Links", Pane::Links))
+                    .child(tab("pane-tags", "Tags", Pane::Tags))
                     .child(tab("pane-graph", "Graph", Pane::Graph)),
             )
             .when(pane == Pane::Graph, |d| {

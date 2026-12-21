@@ -159,6 +159,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Searches the vault for `#tag` (a tag clicked in a note or the Tags
+    /// view).
+    pub(super) fn search_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        let query = format!("tag:#{tag}");
+        self.search_input
+            .update(cx, |input, cx| input.set_value(query, window, cx));
+        self.run_search(cx);
+    }
+
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = true;
         self.side = super::Side::Search;

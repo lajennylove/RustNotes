@@ -20,6 +20,7 @@ const FILE: &[Entry] = &[
     Some(("New tab", "workspace:new-tab")),
     Some(("New folder", "file-explorer:new-folder")),
     Some(("New base", "bases:new-file")),
+    Some(("New unique note", "zk-prefixer")),
     None,
     Some(("Open quick switcher…", "switcher:open")),
     Some(("Open today's daily note", "daily-notes")),
@@ -59,6 +60,7 @@ const VIEW: &[Entry] = &[
     Some(("Outline", "outline:open")),
     Some(("Backlinks", "backlink:open")),
     Some(("Outgoing links", "outgoing-links:open")),
+    Some(("Tags", "tag-pane:open")),
     Some(("Bookmarks", "bookmarks:open")),
 ];
 

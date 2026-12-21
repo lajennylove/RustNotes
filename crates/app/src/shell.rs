@@ -781,6 +781,8 @@ impl Shell {
             "graph:open" => self.open_graph(cx),
             "graph:open-local" => self.open_local_graph(cx),
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
+            "tag-pane:open" => self.show_pane(panes::Pane::Tags, cx),
+            "zk-prefixer" => self.create_unique(window, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
             "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
             "bookmarks:open"
@@ -1423,7 +1425,20 @@ impl Shell {
                 } else {
                     "saved"
                 };
-                d.child(path).child(state)
+                let words = (!bases::is_base(&path))
+                    .then(|| self.docs.get(&path))
+                    .flatten()
+                    .map(|o| {
+                        let (w, c) = app_core::words::count(o.doc.text());
+                        format!(
+                            "{w} word{}  {c} character{}",
+                            if w == 1 { "" } else { "s" },
+                            if c == 1 { "" } else { "s" }
+                        )
+                    });
+                d.child(path)
+                    .child(state)
+                    .when_some(words, |d, w| d.child(w))
             })
             .when(conflict, |d| {
                 d.child(

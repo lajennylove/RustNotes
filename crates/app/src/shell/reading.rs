@@ -390,13 +390,7 @@ impl Shell {
             Target::Missing { target } => {
                 self.go_to(source, None, &target, None, new_tab, window, cx)
             }
-            Target::Tag(tag) => {
-                self.open_search(window, cx);
-                let query = format!("tag:#{tag}");
-                self.search_input
-                    .update(cx, |input, cx| input.set_value(query, window, cx));
-                self.run_search(cx);
-            }
+            Target::Tag(tag) => self.search_tag(&tag, window, cx),
             Target::External(url) => cx.open_url(&url),
         }
     }

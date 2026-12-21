@@ -189,6 +189,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "tag-pane:open",
+        name: "Tags view: Show tags",
+        default_keys: &[],
+    },
+    Command {
+        id: "zk-prefixer",
+        name: "Unique note creator: Create new unique note",
+        default_keys: &[],
+    },
+    Command {
         id: "outline:open",
         name: "Outline: Show outline",
         default_keys: &[],
