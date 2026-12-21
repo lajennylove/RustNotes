@@ -271,6 +271,20 @@ impl Shell {
         }
     }
 
+    /// A Tasks plugin query (a ```` ```tasks ```` block), as Markdown.
+    pub(super) fn tasks_markdown(&self, src: &str, source: &str) -> String {
+        let Some(vd) = self.note_data(false) else {
+            return "*Loading tasks…*".into();
+        };
+        let cx = dql::Ctx {
+            data: &vd.data,
+            pages: &vd.pages,
+            this: vd.data.index_of(source),
+            now: ::bases::now(),
+        };
+        dql::tasks::markdown(src, &cx)
+    }
+
     /// The vault data for rendering into a note, if there is any (with file
     /// times when asked); notes in `base_wanted` what to build.
     fn note_data(&self, times: bool) -> Option<&Arc<VaultData>> {

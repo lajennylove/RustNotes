@@ -4,6 +4,7 @@
 mod attach;
 mod bases;
 mod bookmarks;
+mod calendar;
 mod canvas;
 mod drag;
 mod files;
@@ -826,6 +827,7 @@ impl Shell {
             "graph:open-local" => self.open_local_graph(cx),
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
             "tag-pane:open" => self.show_pane(panes::Pane::Tags, cx),
+            "calendar:open" => self.show_pane(panes::Pane::Calendar, cx),
             "zk-prefixer" => self.create_unique(window, cx),
             "file-recovery:open" => self.open_recovery(window, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),

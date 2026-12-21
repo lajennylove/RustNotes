@@ -8,7 +8,7 @@ use crate::value::{Link, Value, duration_text};
 use app_core::reading::{escape, file_url, new_url};
 use bases::value::number_text;
 
-fn link_md(l: &Link) -> String {
+pub(crate) fn link_md(l: &Link) -> String {
     let url = match l.file {
         Some(_) => file_url(&l.path, l.subpath.as_deref()),
         None => new_url(&l.path),
@@ -17,7 +17,7 @@ fn link_md(l: &Link) -> String {
 }
 
 /// Text that may hold Markdown: `[[wikilinks]]` become links.
-fn string_md(cx: &Ctx, s: &str) -> String {
+pub(crate) fn string_md(cx: &Ctx, s: &str) -> String {
     let doc = ofm::parse(s);
     let mut out = String::new();
     let mut at = 0;

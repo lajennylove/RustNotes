@@ -189,6 +189,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "calendar:open",
+        name: "Calendar: Open view",
+        default_keys: &[],
+    },
+    Command {
         id: "tag-pane:open",
         name: "Tags view: Show tags",
         default_keys: &[],

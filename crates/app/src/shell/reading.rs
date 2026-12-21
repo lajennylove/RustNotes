@@ -269,12 +269,14 @@ impl Shell {
             |yaml: &str, view: Option<&str>, source: &str| self.base_markdown(yaml, view, source);
         let dataview =
             |query: &str, inline: bool, source: &str| self.dataview_markdown(query, inline, source);
+        let tasks = |query: &str, _: bool, source: &str| self.tasks_markdown(query, source);
         let cx = reading::Context {
             table: &table,
             load: &load,
             mark: Some(&mark),
             base: Some(&base),
             dataview: Some(&dataview),
+            tasks: Some(&tasks),
         };
         reading::render(text, path, &cx)
     }

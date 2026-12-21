@@ -28,6 +28,7 @@ pub(super) enum Pane {
     Links,
     Tags,
     Graph,
+    Calendar,
 }
 
 impl Pane {
@@ -38,6 +39,7 @@ impl Pane {
             Pane::Links => "links",
             Pane::Tags => "tags",
             Pane::Graph => "graph",
+            Pane::Calendar => "calendar",
         }
     }
 
@@ -48,6 +50,7 @@ impl Pane {
             Pane::Links,
             Pane::Tags,
             Pane::Graph,
+            Pane::Calendar,
         ]
         .into_iter()
         .find(|p| p.name() == name)
@@ -77,6 +80,7 @@ pub(super) struct RightSidebar {
     /// The tag tree as of a vault generation, and its job.
     tags: Option<(u64, Arc<Vec<TagRow>>)>,
     tags_task: Option<(u64, Task<()>)>,
+    pub(super) calendar: super::calendar::CalendarState,
 }
 
 impl Default for RightSidebar {
@@ -90,6 +94,7 @@ impl Default for RightSidebar {
             active: None,
             tags: None,
             tags_task: None,
+            calendar: Default::default(),
         }
     }
 }
@@ -284,6 +289,7 @@ impl Shell {
         let pane = self.right.pane;
         let body: AnyElement = match (pane, &active) {
             (Pane::Tags, _) => self.render_tags(cx),
+            (Pane::Calendar, _) => self.render_calendar(cx),
             (_, None) => self.empty("No note is open.", cx),
             (Pane::Graph, Some(_)) => self.render_graph(super::graphview::Which::Local, cx),
             (Pane::Outline, Some((path, doc))) => self.render_outline(path, doc, cx),
@@ -321,6 +327,7 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
                     .px_2()
                     .py_1()
@@ -328,7 +335,8 @@ impl Shell {
                     .child(tab("pane-backlinks", "Backlinks", Pane::Backlinks))
                     .child(tab("pane-links", "Links", Pane::Links))
                     .child(tab("pane-tags", "Tags", Pane::Tags))
-                    .child(tab("pane-graph", "Graph", Pane::Graph)),
+                    .child(tab("pane-graph", "Graph", Pane::Graph))
+                    .child(tab("pane-calendar", "Calendar", Pane::Calendar)),
             )
             .when(pane == Pane::Graph, |d| {
                 d.child(div().flex_1().min_h_0().child(graph_body.take().unwrap()))

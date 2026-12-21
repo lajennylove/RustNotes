@@ -62,6 +62,7 @@ const VIEW: &[Entry] = &[
     Some(("Backlinks", "backlink:open")),
     Some(("Outgoing links", "outgoing-links:open")),
     Some(("Tags", "tag-pane:open")),
+    Some(("Calendar", "calendar:open")),
     Some(("Bookmarks", "bookmarks:open")),
 ];
 

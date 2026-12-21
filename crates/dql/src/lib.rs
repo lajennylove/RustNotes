@@ -19,6 +19,7 @@ pub mod pages;
 pub mod parse;
 pub mod render;
 pub mod run;
+pub mod tasks;
 pub mod value;
 
 pub use eval::Ctx;

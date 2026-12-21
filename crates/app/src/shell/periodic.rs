@@ -44,6 +44,30 @@ impl Shell {
                 }
             }
         };
+        self.open_daily_path(path, &settings, window, cx);
+    }
+
+    /// The daily note for `date` (Calendar pane), created if missing.
+    pub(super) fn open_daily_date(
+        &mut self,
+        date: jiff::civil::Date,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = DailySettings::load(self.vault.root());
+        let path = settings.path_for(date);
+        self.open_daily_path(path, &settings, window, cx);
+    }
+
+    /// Opens daily note `path`, creating it from the template if missing.
+    fn open_daily_path(
+        &mut self,
+        path: String,
+        settings: &DailySettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Zoned::now().datetime();
         let exists = self.vault.resolve(&path).is_ok_and(|p| p.is_file());
         if !exists {
             let date = settings.date_of(&path).unwrap_or(now.date());

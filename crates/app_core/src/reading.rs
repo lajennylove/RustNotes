@@ -38,6 +38,9 @@ pub struct Context<'a> {
     /// Runs Dataview queries: ```` ```dataview ```` blocks and inline
     /// `` `= expression` `` spans. Without it they stay code.
     pub dataview: Option<&'a DataviewRenderer<'a>>,
+    /// Runs Tasks plugin queries (```` ```tasks ```` blocks; the flag is
+    /// always false). Without it they stay code.
+    pub tasks: Option<&'a DataviewRenderer<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,6 +266,14 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
         }
         for (range, expr) in inline_queries(text) {
             edits.push((range, dataview(&expr, true, path)));
+        }
+    }
+    if let Some(tasks) = cx.tasks {
+        for (range, query) in fenced_blocks(text, "tasks") {
+            edits.push((
+                range,
+                format!("{}\n", tasks(&query, false, path).trim_end()),
+            ));
         }
     }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
@@ -682,6 +693,7 @@ mod tests {
             mark: None,
             base: None,
             dataview: None,
+            tasks: None,
         }
     }
 
@@ -706,6 +718,7 @@ mod tests {
             mark: None,
             base: Some(&base),
             dataview: None,
+            tasks: None,
         };
         let out = render(text, "Note.md", &cx).markdown;
         assert!(
@@ -735,6 +748,7 @@ mod tests {
             mark: None,
             base: None,
             dataview: Some(&dv),
+            tasks: None,
         };
         let out = render(text, "Note.md", &cx).markdown;
         assert!(
