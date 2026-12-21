@@ -59,6 +59,15 @@ pub enum Side {
 }
 
 impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Top => "top",
+            Side::Right => "right",
+            Side::Bottom => "bottom",
+            Side::Left => "left",
+        }
+    }
+
     fn parse(s: Option<&str>) -> Option<Self> {
         match s? {
             "top" => Some(Side::Top),
@@ -415,6 +424,279 @@ fn node_spans(text: &str) -> HashMap<String, NodeSpans> {
     out
 }
 
+/// Where the `nodes` and `edges` arrays and their objects are in a file.
+#[derive(Debug, Default)]
+struct Layout {
+    /// The `}` that closes the top-level object.
+    root_close: usize,
+    nodes: Option<ArraySpan>,
+    edges: Option<ArraySpan>,
+}
+
+#[derive(Debug)]
+struct ArraySpan {
+    /// The `]`.
+    close: usize,
+    /// (id, the object's bytes, its `text` value's bytes).
+    items: Vec<(String, Range<usize>, Option<Range<usize>>)>,
+}
+
+fn layout(text: &str) -> Option<Layout> {
+    let mut p = Scanner {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    let mut out = Layout::default();
+    p.ws();
+    if !p.eat(b'{') {
+        return None;
+    }
+    loop {
+        p.ws();
+        if p.eat(b'}') {
+            out.root_close = p.i - 1;
+            return Some(out);
+        }
+        let key = p.string()?;
+        p.ws();
+        if !p.eat(b':') {
+            return None;
+        }
+        p.ws();
+        if matches!(key.as_str(), "nodes" | "edges") && p.peek() == Some(b'[') {
+            p.i += 1;
+            let mut items = Vec::new();
+            loop {
+                p.ws();
+                if p.eat(b']') {
+                    break;
+                }
+                let start = p.i;
+                let mut id = None;
+                let mut text_span = None;
+                if p.eat(b'{') {
+                    loop {
+                        p.ws();
+                        if p.eat(b'}') {
+                            break;
+                        }
+                        let k = p.string()?;
+                        p.ws();
+                        if !p.eat(b':') {
+                            return None;
+                        }
+                        p.ws();
+                        let vstart = p.i;
+                        if k == "id" {
+                            id = p.string();
+                        } else if !p.skip_value() {
+                            return None;
+                        }
+                        if k == "text" {
+                            text_span = Some(vstart..p.i);
+                        }
+                        p.ws();
+                        p.eat(b',');
+                    }
+                } else if !p.skip_value() {
+                    return None;
+                }
+                items.push((id.unwrap_or_default(), start..p.i, text_span));
+                p.ws();
+                p.eat(b',');
+            }
+            let span = ArraySpan {
+                close: p.i - 1,
+                items,
+            };
+            if key == "nodes" {
+                out.nodes = Some(span);
+            } else {
+                out.edges = Some(span);
+            }
+        } else if !p.skip_value() {
+            return None;
+        }
+        p.ws();
+        p.eat(b',');
+    }
+}
+
+/// A new id in Obsidian's style: 16 hex digits.
+pub fn new_id(taken: &dyn Fn(&str) -> bool) -> String {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let seed = format!(
+            "{:?}-{}-{}",
+            std::time::SystemTime::now(),
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let d = Sha256::digest(seed.as_bytes());
+        let id: String = d[..8].iter().map(|b| format!("{b:02x}")).collect();
+        if !taken(&id) {
+            return id;
+        }
+    }
+}
+
+/// A text card as Obsidian writes it.
+pub fn text_node_json(id: &str, text: &str, x: f64, y: f64, width: f64, height: f64) -> String {
+    format!(
+        "{{\"id\":{},\"type\":\"text\",\"text\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+        serde_json::to_string(id).unwrap_or_default(),
+        serde_json::to_string(text).unwrap_or_default(),
+        x.round() as i64,
+        y.round() as i64,
+        width.round() as i64,
+        height.round() as i64
+    )
+}
+
+/// A file card (a note or an attachment).
+pub fn file_node_json(id: &str, file: &str, x: f64, y: f64, width: f64, height: f64) -> String {
+    format!(
+        "{{\"id\":{},\"type\":\"file\",\"file\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+        serde_json::to_string(id).unwrap_or_default(),
+        serde_json::to_string(file).unwrap_or_default(),
+        x.round() as i64,
+        y.round() as i64,
+        width.round() as i64,
+        height.round() as i64
+    )
+}
+
+/// An edge between two nodes' sides, with an arrow at the end.
+pub fn edge_json(id: &str, from: &str, from_side: Side, to: &str, to_side: Side) -> String {
+    let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    format!(
+        "{{\"id\":{},\"fromNode\":{},\"fromSide\":{},\"toNode\":{},\"toSide\":{}}}",
+        q(id),
+        q(from),
+        q(from_side.name()),
+        q(to),
+        q(to_side.name())
+    )
+}
+
+/// The indentation of the line holding byte `at`.
+fn indent_at(text: &str, at: usize) -> &str {
+    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let rest = &text[line_start..];
+    &rest[..rest.len() - rest.trim_start_matches([' ', '\t']).len()]
+}
+
+fn newline(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// `text` with `object` (JSON) appended to the `nodes` (or `edges`)
+/// array, on its own line like the others. Other bytes are kept.
+pub fn with_added(text: &str, edges: bool, object: &str) -> Option<String> {
+    let key = if edges { "edges" } else { "nodes" };
+    if text.trim().is_empty() {
+        let (n, e) = if edges {
+            (String::new(), format!("\n\t\t{object}\n\t"))
+        } else {
+            (format!("\n\t\t{object}\n\t"), String::new())
+        };
+        return Some(format!("{{\n\t\"nodes\":[{n}],\n\t\"edges\":[{e}]\n}}"));
+    }
+    let l = layout(text)?;
+    let nl = newline(text);
+    let arr = if edges { &l.edges } else { &l.nodes };
+    let mut out = text.to_string();
+    match arr {
+        Some(a) => match a.items.last() {
+            Some((_, last, _)) => {
+                let indent = indent_at(text, last.start);
+                out.insert_str(last.end, &format!(",{nl}{indent}{object}"));
+            }
+            None => {
+                let outer = indent_at(text, a.close);
+                let inner = format!("{outer}\t");
+                // `[]` or `[ ]`: replace what is between the brackets.
+                let open = text[..a.close].rfind('[')?;
+                out.replace_range(
+                    open + 1..a.close,
+                    &format!("{nl}{inner}{object}{nl}{outer}"),
+                );
+            }
+        },
+        None => {
+            let before = text[..l.root_close].trim_end();
+            let comma = if before.ends_with('{') { "" } else { "," };
+            out.replace_range(
+                before.len()..l.root_close,
+                &format!("{comma}{nl}\t\"{key}\":[{nl}\t\t{object}{nl}\t]{nl}"),
+            );
+        }
+    }
+    Some(out)
+}
+
+/// `text` without the nodes and edges whose ids are in `ids`, with their
+/// separators. Other bytes are kept.
+pub fn without(text: &str, ids: &[&str]) -> Option<String> {
+    let l = layout(text)?;
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    for a in [&l.nodes, &l.edges].into_iter().flatten() {
+        let n = a.items.len();
+        let gone: Vec<bool> = a
+            .items
+            .iter()
+            .map(|(id, _, _)| ids.contains(&id.as_str()))
+            .collect();
+        if gone.iter().all(|g| *g) && n > 0 {
+            // Empty the array, keeping its brackets: `[]`.
+            let open = text[..a.items[0].1.start].rfind('[')?;
+            cuts.push(open + 1..a.close);
+            continue;
+        }
+        for (i, (_, r, _)) in a.items.iter().enumerate() {
+            if !gone[i] {
+                continue;
+            }
+            // Take the separator before it, or (for the first kept-after
+            // item) the one after it.
+            let kept_before = (0..i).rev().find(|&j| !gone[j]);
+            match kept_before {
+                Some(j) => cuts.push(a.items[j].1.end..r.end),
+                None => {
+                    let next = (i + 1..n).find(|&j| !gone[j]).map(|j| a.items[j].1.start);
+                    cuts.push(r.start..next.unwrap_or(r.end));
+                }
+            }
+        }
+    }
+    cuts.sort_by_key(|r| r.start);
+    // Merge overlapping cuts, then apply from the end.
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for c in cuts {
+        match merged.last_mut() {
+            Some(m) if c.start <= m.end => m.end = m.end.max(c.end),
+            _ => merged.push(c),
+        }
+    }
+    let mut out = text.to_string();
+    for r in merged.into_iter().rev() {
+        out.replace_range(r, "");
+    }
+    Some(out)
+}
+
+/// `text` with text card `id`'s text replaced.
+pub fn with_text(text: &str, id: &str, new: &str) -> Option<String> {
+    let l = layout(text)?;
+    let (_, _, span) = l.nodes?.items.into_iter().find(|(i, _, _)| i == id)?;
+    let span = span?;
+    let mut out = text.to_string();
+    out.replace_range(span, &serde_json::to_string(new).ok()?);
+    Some(out)
+}
+
 struct Scanner<'a> {
     b: &'a [u8],
     i: usize,
@@ -506,6 +788,53 @@ mod tests {
 
     // The layout Obsidian writes: tabs, one node or edge per line.
     const SAMPLE: &str = "{\n\t\"nodes\":[\n\t\t{\"id\":\"g\",\"type\":\"group\",\"x\":-20,\"y\":-60,\"width\":700,\"height\":400,\"label\":\"Plan\",\"color\":\"4\"},\n\t\t{\"id\":\"a\",\"type\":\"text\",\"text\":\"# Hi \\\"there\\\"\\n{x:1}\",\"x\":0,\"y\":0,\"width\":250,\"height\":60},\n\t\t{\"id\":\"b\",\"type\":\"file\",\"file\":\"Notes/B.md\",\"subpath\":\"#Part\",\"x\":400,\"y\":100.5,\"width\":250,\"height\":200,\"color\":\"#ff8800\"},\n\t\t{\"id\":\"c\",\"type\":\"link\",\"url\":\"https://example.com\",\"x\":900,\"y\":0,\"width\":300,\"height\":200}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"e\",\"fromNode\":\"a\",\"fromSide\":\"right\",\"toNode\":\"b\",\"toSide\":\"left\",\"label\":\"next\"},\n\t\t{\"id\":\"f\",\"fromNode\":\"b\",\"toNode\":\"c\",\"fromEnd\":\"arrow\",\"toEnd\":\"none\",\"color\":\"1\"}\n\t]\n}";
+
+    #[test]
+    fn adds_removes_and_edits_in_place() {
+        let node = text_node_json("n", "New", 10.4, -20.0, 250.0, 60.0);
+        let added = with_added(SAMPLE, false, &node).unwrap();
+        assert!(added.contains("\"width\":300,\"height\":200},\n\t\t{\"id\":\"n\",\"type\":\"text\",\"text\":\"New\",\"x\":10,\"y\":-20,\"width\":250,\"height\":60}\n\t],"));
+        let c = Canvas::parse(&added).unwrap();
+        assert_eq!(c.nodes.len(), 5);
+        let edge = edge_json("x", "a", Side::Bottom, "n", Side::Top);
+        let both = with_added(&added, true, &edge).unwrap();
+        assert_eq!(Canvas::parse(&both).unwrap().edges.len(), 3);
+        // Removing what was added gives the file back byte for byte.
+        assert_eq!(without(&both, &["n", "x"]).unwrap(), SAMPLE);
+        // First item, middle item, everything.
+        let c = Canvas::parse(&without(SAMPLE, &["g", "b", "e"]).unwrap()).unwrap();
+        assert_eq!(
+            c.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        assert_eq!(c.edges.len(), 1);
+        let empty = without(SAMPLE, &["g", "a", "b", "c", "e", "f"]).unwrap();
+        assert_eq!(empty, "{\n\t\"nodes\":[],\n\t\"edges\":[]\n}");
+        let again = with_added(&empty, false, &node).unwrap();
+        assert_eq!(
+            again,
+            format!("{{\n\t\"nodes\":[\n\t\t{node}\n\t],\n\t\"edges\":[]\n}}")
+        );
+        assert_eq!(with_added("", false, &node).unwrap(), again);
+        let edited = with_text(SAMPLE, "a", "Bye \"you\"").unwrap();
+        assert_eq!(
+            Canvas::parse(&edited).unwrap().nodes[1].kind,
+            NodeKind::Text {
+                text: "Bye \"you\"".into()
+            }
+        );
+        assert_eq!(
+            edited.len(),
+            SAMPLE.len() - "# Hi \\\"there\\\"\\n{x:1}".len() + "Bye \\\"you\\\"".len()
+        );
+        // No edges array yet.
+        let no_edges = "{\"nodes\":[]}";
+        assert_eq!(
+            with_added(no_edges, true, &edge).unwrap(),
+            format!("{{\"nodes\":[],\n\t\"edges\":[\n\t\t{edge}\n\t]\n}}")
+        );
+        assert_eq!(new_id(&|_| false).len(), 16);
+    }
 
     #[test]
     fn reads_nodes_and_edges() {

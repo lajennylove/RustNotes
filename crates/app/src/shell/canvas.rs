@@ -2,9 +2,12 @@
 //! wheel, zoom with Ctrl+wheel, drag cards (a group takes its contents
 //! along), double-click a note or link card to open it. Moves are saved at
 //! once, rewriting only the moved cards' numbers and only if the file on
-//! disk is still the one shown.
+//! disk is still the one shown. Editing: double-click the background for a
+//! new text card or a text card to change its text, Alt-drag from one card
+//! to another for an edge, right-click for add/edit/delete. Each edit
+//! inserts, removes or replaces only its own bytes (`app_core::canvas`).
 
-use super::{Shell, files};
+use super::{Overlay, Pick, Shell, files};
 use app_core::canvas::{self, Canvas, Geometry, NodeKind};
 use app_core::reading;
 use gpui::{
@@ -59,6 +62,8 @@ enum Drag {
         from: Vec<(String, Geometry)>,
         moved: bool,
     },
+    /// Alt-drag from a card: a new edge, ending where the pointer is.
+    Connect { from: String, at: (f64, f64) },
 }
 
 fn geometry(n: &canvas::Node) -> Geometry {
@@ -251,8 +256,21 @@ impl Shell {
         let (x, y) = doc.to_canvas(pos);
         let hit = doc.shown.node_at(x, y).cloned();
         if e.click_count >= 2 {
-            if let Some(node) = hit {
+            let Some(node) = hit else {
+                // A new text card where the double-click was.
+                let ask = Overlay::CanvasText {
+                    path: path.to_string(),
+                    id: None,
+                    at: (x, y),
+                };
+                self.show_overlay(ask, window, cx);
+                return;
+            };
+            {
                 match node.kind {
+                    NodeKind::Text { text } => {
+                        self.edit_card_text(path, &node.id, &text, window, cx)
+                    }
                     NodeKind::File { file, subpath } => {
                         let sub = subpath
                             .map(|s| s.trim_start_matches('#').to_string())
@@ -266,6 +284,10 @@ impl Shell {
             return;
         }
         doc.drag = Some(match hit {
+            Some(node) if e.modifiers.alt => Drag::Connect {
+                from: node.id.clone(),
+                at: (x, y),
+            },
             Some(node) => Drag::Move {
                 start: pos,
                 from: doc
@@ -293,6 +315,7 @@ impl Shell {
         }
         let pos = xy(e.position);
         let zoom = doc.zoom;
+        let canvas_pos = doc.to_canvas(pos);
         match &mut doc.drag {
             Some(Drag::Pan { start, offset }) => {
                 doc.offset = (offset.0 + pos.0 - start.0, offset.1 + pos.1 - start.1);
@@ -310,6 +333,9 @@ impl Shell {
                     }
                 }
             }
+            Some(Drag::Connect { at, .. }) => {
+                *at = canvas_pos;
+            }
             None => return,
         }
         cx.notify();
@@ -319,12 +345,20 @@ impl Shell {
         let Some(doc) = self.canvases.get_mut(path) else {
             return;
         };
-        let Some(Drag::Move {
-            from, moved: true, ..
-        }) = doc.drag.take()
-        else {
-            return;
+        let (from, moved) = match doc.drag.take() {
+            Some(Drag::Move { from, moved, .. }) => (from, moved),
+            Some(Drag::Connect { from, at }) => {
+                self.connect_cards(path, &from, at, cx);
+                return;
+            }
+            _ => {
+                cx.notify();
+                return;
+            }
         };
+        if !moved {
+            return;
+        }
         let changes: Vec<(String, Geometry)> = from
             .iter()
             .filter_map(|(id, _)| doc.shown.node(id).map(|n| (id.clone(), geometry(n))))
@@ -447,6 +481,20 @@ impl Shell {
                 from_arrow: e.from_arrow,
                 to_arrow: e.to_arrow,
                 color,
+            });
+        }
+        if let Some(Drag::Connect { from, at }) = &doc.drag
+            && let Some(a) = doc.shown.node(from)
+        {
+            let (pa, sa) = canvas::anchor(a, None, *at);
+            lines.push(Line {
+                from: doc.to_view(pa.0, pa.1),
+                from_n: sa.normal(),
+                to: doc.to_view(at.0, at.1),
+                to_n: (0.0, 0.0),
+                from_arrow: false,
+                to_arrow: false,
+                color: muted,
             });
         }
         let bounds_cell = doc.bounds.clone();
@@ -629,6 +677,7 @@ impl Shell {
         let p3 = path.to_string();
         let p4 = path.to_string();
         let p5 = path.to_string();
+        let p6 = path.to_string();
         div()
             .id("canvas-view")
             .flex_1()
@@ -651,11 +700,20 @@ impl Shell {
                 )
             })
             .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                if e.button == MouseButton::Left {
+                // A menu or prompt drawn over the canvas gets its own clicks.
+                if e.button == MouseButton::Left && this.overlay.is_none() {
                     this.canvas_mouse_down(&p1, e, window, cx);
                     cx.stop_propagation();
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    if this.overlay.is_none() {
+                        this.canvas_menu(&p6, e, window, cx)
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 this.canvas_mouse_move(&p2, e, cx)
             }))
@@ -671,5 +729,284 @@ impl Shell {
                 cx.listener(move |this, e: &ScrollEvent, _, cx| this.canvas_scroll(&p5, e, cx)),
             )
             .into_any_element()
+    }
+}
+
+/// Size of new cards, as Obsidian makes them.
+const TEXT_CARD: (f64, f64) = (250.0, 60.0);
+const FILE_CARD: (f64, f64) = (400.0, 400.0);
+
+impl Shell {
+    /// Rewrites canvas `path` with `edit` (from its text and parse) and
+    /// saves it if the file on disk is still the one shown.
+    fn edit_canvas(
+        &mut self,
+        path: &str,
+        edit: impl FnOnce(&Canvas, &str) -> Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.canvases.get_mut(path) else {
+            return;
+        };
+        let vault = self.vault.clone();
+        let new_text = doc.parsed.as_ref().ok().and_then(|c| edit(c, &doc.text));
+        let result = match new_text {
+            None => Err("This canvas could not be edited; it was not changed.".to_string()),
+            Some(text) => match vault.write(path, text.as_bytes(), Some(&doc.etag)) {
+                Ok(etag) => {
+                    doc.etag = etag;
+                    doc.parsed = Canvas::parse(&text);
+                    if let Ok(c) = &doc.parsed {
+                        doc.shown = c.clone();
+                    }
+                    doc.text = text;
+                    doc.stamp = super::stamp(&vault, path);
+                    self.live.refresh_paths(&[path]);
+                    Ok(())
+                }
+                Err(vault::VaultError::Conflict { .. }) => Err(format!(
+                    "{path} changed on disk; reloaded it. Try the change again."
+                )),
+                Err(e) => Err(format!("Cannot save {path}: {e}")),
+            },
+        };
+        if let Err(e) = result {
+            if let Err(e2) = doc.reload(&vault, path) {
+                self.status = Some(e2.into());
+            } else {
+                self.status = Some(e.into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn taken_ids(c: &Canvas) -> impl Fn(&str) -> bool + '_ {
+        move |id: &str| c.nodes.iter().any(|n| n.id == id) || c.edges.iter().any(|e| e.id == id)
+    }
+
+    pub(super) fn edit_card_text(
+        &mut self,
+        path: &str,
+        id: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.contains('\n') {
+            self.status = Some(
+                "This card has several lines; edit it in Obsidian (one-line cards only here)."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.show_overlay(
+            Overlay::CanvasText {
+                path: path.to_string(),
+                id: Some(id.to_string()),
+                at: (0.0, 0.0),
+            },
+            window,
+            cx,
+        );
+        self.overlay_input
+            .update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+    }
+
+    /// The prompt for a card's text was submitted.
+    pub(super) fn submit_card_text(
+        &mut self,
+        path: &str,
+        id: Option<String>,
+        at: (f64, f64),
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match id {
+            Some(id) => self.edit_canvas(path, |_, t| canvas::with_text(t, &id, text), cx),
+            None => {
+                if text.trim().is_empty() {
+                    return;
+                }
+                self.edit_canvas(
+                    path,
+                    |c, t| {
+                        let id = canvas::new_id(&Self::taken_ids(c));
+                        let (w, h) = TEXT_CARD;
+                        let node =
+                            canvas::text_node_json(&id, text, at.0 - w / 2.0, at.1 - h / 2.0, w, h);
+                        canvas::with_added(t, false, &node)
+                    },
+                    cx,
+                )
+            }
+        }
+    }
+
+    pub(super) fn add_file_card(
+        &mut self,
+        path: &str,
+        file: &str,
+        at: (f64, f64),
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_canvas(
+            path,
+            |c, t| {
+                let id = canvas::new_id(&Self::taken_ids(c));
+                let (w, h) = FILE_CARD;
+                let node = canvas::file_node_json(&id, file, at.0 - w / 2.0, at.1 - h / 2.0, w, h);
+                canvas::with_added(t, false, &node)
+            },
+            cx,
+        );
+    }
+
+    /// Deletes a card and the edges touching it (or one edge).
+    pub(super) fn delete_card(&mut self, path: &str, id: &str, cx: &mut Context<Self>) {
+        self.edit_canvas(
+            path,
+            |c, t| {
+                let mut ids: Vec<&str> = vec![id];
+                ids.extend(
+                    c.edges
+                        .iter()
+                        .filter(|e| e.from == id || e.to == id)
+                        .map(|e| e.id.as_str()),
+                );
+                canvas::without(t, &ids)
+            },
+            cx,
+        );
+    }
+
+    /// The end of an Alt-drag: an edge from `from` to the card at `at`.
+    fn connect_cards(&mut self, path: &str, from: &str, at: (f64, f64), cx: &mut Context<Self>) {
+        let Some(target) = self
+            .canvases
+            .get(path)
+            .and_then(|d| d.shown.node_at(at.0, at.1))
+            .filter(|n| n.id != from)
+            .map(|n| n.id.clone())
+        else {
+            cx.notify();
+            return;
+        };
+        self.edit_canvas(
+            path,
+            |c, t| {
+                let a = c.node(from)?;
+                let b = c.node(&target)?;
+                let (_, sa) = canvas::anchor(a, None, b.center());
+                let (_, sb) = canvas::anchor(b, None, a.center());
+                let id = canvas::new_id(&Self::taken_ids(c));
+                canvas::with_added(t, true, &canvas::edge_json(&id, from, sa, &target, sb))
+            },
+            cx,
+        );
+    }
+
+    /// Right-click on the canvas: what can be done there.
+    fn canvas_menu(
+        &mut self,
+        path: &str,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.canvases.get(path) else {
+            return;
+        };
+        let (x, y) = doc.to_canvas(xy(e.position));
+        let hit = doc.shown.node_at(x, y).cloned();
+        let p = path.to_string();
+        let mut picks: Vec<(gpui::SharedString, Pick)> = Vec::new();
+        match &hit {
+            Some(node) => {
+                if let NodeKind::Text { text } = &node.kind
+                    && !text.contains('\n')
+                {
+                    picks.push((
+                        "Edit text…".into(),
+                        Pick::CanvasEditText {
+                            path: p.clone(),
+                            id: node.id.clone(),
+                            text: text.clone(),
+                        },
+                    ));
+                }
+                picks.push((
+                    "Delete card".into(),
+                    Pick::CanvasDelete {
+                        path: p.clone(),
+                        id: node.id.clone(),
+                    },
+                ));
+            }
+            None => {
+                picks.push((
+                    "Add text card here…".into(),
+                    Pick::Ask(Overlay::CanvasText {
+                        path: p.clone(),
+                        id: None,
+                        at: (x, y),
+                    }),
+                ));
+                picks.push((
+                    "Add note or file card here…".into(),
+                    Pick::Ask(Overlay::CanvasFile {
+                        path: p.clone(),
+                        at: (x, y),
+                    }),
+                ));
+            }
+        }
+        picks.push(("Cancel".into(), Pick::Cancel));
+        self.focus.focus(window, cx);
+        self.picks = picks;
+        self.selected = 0;
+        self.overlay = Some(Overlay::Menu {
+            x: f32::from(e.position.x),
+            y: f32::from(e.position.y),
+        });
+        cx.notify();
+    }
+
+    /// Files to put on canvas `path` at `at`, ranked for `query`.
+    pub(super) fn canvas_file_picks(
+        &self,
+        path: &str,
+        at: (f64, f64),
+        query: &str,
+    ) -> Vec<(gpui::SharedString, Pick)> {
+        let files: Vec<String> = self
+            .live
+            .files()
+            .into_iter()
+            .map(|f| f.rel)
+            .filter(|f| f != path)
+            .collect();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let order: Vec<usize> = if query.trim().is_empty() {
+            (0..refs.len().min(super::OVERLAY_RESULTS)).collect()
+        } else {
+            app_core::fuzzy::rank(query, &refs, super::OVERLAY_RESULTS)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect()
+        };
+        order
+            .into_iter()
+            .map(|i| {
+                (
+                    files[i].clone().into(),
+                    Pick::CanvasAddFile {
+                        path: path.to_string(),
+                        file: files[i].clone(),
+                        at,
+                    },
+                )
+            })
+            .collect()
     }
 }

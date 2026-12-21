@@ -106,6 +106,17 @@ enum Overlay {
         path: String,
         at: usize,
     },
+    /// Text for a new card at `at` (canvas coordinates), or for card `id`.
+    CanvasText {
+        path: String,
+        id: Option<String>,
+        at: (f64, f64),
+    },
+    /// A file to put on a canvas at `at`.
+    CanvasFile {
+        path: String,
+        at: (f64, f64),
+    },
     /// File-explorer context menu at a window position.
     Menu {
         x: f32,
@@ -127,7 +138,10 @@ impl Overlay {
     fn submits_text(&self) -> bool {
         matches!(
             self,
-            Overlay::Rename { .. } | Overlay::NewFolder { .. } | Overlay::RenameFolder { .. }
+            Overlay::Rename { .. }
+                | Overlay::NewFolder { .. }
+                | Overlay::RenameFolder { .. }
+                | Overlay::CanvasText { .. }
         )
     }
 }
@@ -157,6 +171,20 @@ enum Pick {
         path: String,
         at: usize,
         id: &'static str,
+    },
+    CanvasEditText {
+        path: String,
+        id: String,
+        text: String,
+    },
+    CanvasDelete {
+        path: String,
+        id: String,
+    },
+    CanvasAddFile {
+        path: String,
+        file: String,
+        at: (f64, f64),
     },
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
@@ -912,6 +940,9 @@ impl Shell {
             Overlay::Theme => ("Choose a theme…", String::new()),
             Overlay::Recovery { .. } => ("Snapshots, newest first…", String::new()),
             Overlay::Slash { .. } => ("Run a command…", String::new()),
+            Overlay::CanvasText { id: None, .. } => ("Text for the new card", String::new()),
+            Overlay::CanvasText { .. } => ("Card text", String::new()),
+            Overlay::CanvasFile { .. } => ("Find a note or file to add…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
                 // Notes hide `.md`; other files show their extension.
@@ -949,6 +980,9 @@ impl Shell {
                 self.new_folder(&parent, &text, cx);
                 self.focus_active_editor(window, cx);
             }
+            Some(Overlay::CanvasText { path, id, at }) => {
+                self.submit_card_text(&path, id, at, &text, cx);
+            }
             other => self.overlay = other,
         }
         cx.notify();
@@ -978,8 +1012,12 @@ impl Shell {
         self.picks = match &self.overlay {
             None
             | Some(
-                Overlay::Rename { .. } | Overlay::NewFolder { .. } | Overlay::RenameFolder { .. },
+                Overlay::Rename { .. }
+                | Overlay::NewFolder { .. }
+                | Overlay::RenameFolder { .. }
+                | Overlay::CanvasText { .. },
             ) => Vec::new(),
+            Some(Overlay::CanvasFile { path, at }) => self.canvas_file_picks(path, *at, &query),
             // The menu's entries are set when it opens.
             Some(Overlay::Menu { .. }) => self.picks.clone(),
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
@@ -1108,6 +1146,11 @@ impl Shell {
             Pick::Theme(name) => self.choose_theme(name, cx),
             Pick::Restore { path, ms } => self.restore_snapshot(&path, ms, window, cx),
             Pick::Slash { path, at, id } => self.run_slash(&path, at, id, window, cx),
+            Pick::CanvasEditText { path, id, text } => {
+                self.edit_card_text(&path, &id, &text, window, cx)
+            }
+            Pick::CanvasDelete { path, id } => self.delete_card(&path, &id, cx),
+            Pick::CanvasAddFile { path, file, at } => self.add_file_card(&path, &file, at, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => {
                 let folder = self.new_note_folder();
