@@ -65,6 +65,8 @@ struct OpenDoc {
     props: Option<props::PropsPanel>,
     /// The editor's styling of Obsidian syntax ([`styling`]).
     decorations: gpui_component::input::TextDecorationCollection,
+    /// `==highlight==` fills ([`styling`]).
+    fills: gpui_component::input::RangeDecorationCollection,
     /// The text or vault changed since it was styled.
     restyle: bool,
     styled_generation: u64,
@@ -463,14 +465,17 @@ impl Shell {
             state
         });
         let shell = cx.entity().downgrade();
-        let decorations = editor.update(cx, |e, cx| {
+        let (decorations, fills) = editor.update(cx, |e, cx| {
             e.lsp_mut().hover_provider = Some(std::rc::Rc::new(styling::LinkHover {
                 shell,
                 editor: cx.entity().downgrade(),
             }));
             // Providers set after the text take effect only after a refresh.
             e.refresh(cx);
-            e.create_decorations_collection(Vec::new(), cx)
+            (
+                e.create_decorations_collection(Vec::new(), cx),
+                e.create_range_decorations_collection(Vec::new(), cx),
+            )
         });
         let subscription = cx.subscribe_in(
             &editor,
@@ -509,6 +514,7 @@ impl Shell {
                 reveal: None,
                 props: None,
                 decorations,
+                fills,
                 restyle: true,
                 styled_generation: 0,
                 live: Default::default(),

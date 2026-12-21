@@ -27,20 +27,9 @@ pub enum Conceal {
 /// The replacements for `text`, sorted, not overlapping, never across a line
 /// break.
 pub fn conceals(text: &str) -> Vec<(Range<usize>, Conceal)> {
-    let mut out = Vec::new();
     let skip = skipped_blocks(text);
     let skipped = |r: &Range<usize>| skip.iter().any(|s| s.start < r.end && r.start < s.end);
-    let mut code_spans = Vec::new();
-    for (line_start, line) in lines(text) {
-        let range = line_start..line_start + line.len();
-        if skipped(&range) {
-            continue;
-        }
-        let body = block_markers(line, line_start, &mut out);
-        let spans = inline_code(line, line_start, body, &mut out);
-        emphasis(line, line_start, body, &spans, &mut out);
-        code_spans.extend(spans);
-    }
+    let (mut out, code_spans, _) = scan_lines(text, &skip);
     for (r, style) in styling::spans(text, &|_| true) {
         if style == Style::Markup && !skipped(&r) && !text[r.clone()].contains('\n') {
             out.push((r, Conceal::Hide));
@@ -63,6 +52,48 @@ pub fn conceals(text: &str) -> Vec<(Range<usize>, Conceal)> {
         kept.push((r, c));
     }
     kept
+}
+
+/// The text between paired `~~` markers, for a strikethrough; same rules as
+/// [`conceals`] (not in code, front matter or comments).
+pub fn struck(text: &str) -> Vec<Range<usize>> {
+    scan_lines(text, &skipped_blocks(text)).2
+}
+
+/// Line by line, outside `skip`: block markers, code spans and emphasis.
+/// Returns the replacements, the code spans and the struck ranges.
+#[allow(clippy::type_complexity)]
+fn scan_lines(
+    text: &str,
+    skip: &[Range<usize>],
+) -> (
+    Vec<(Range<usize>, Conceal)>,
+    Vec<Range<usize>>,
+    Vec<Range<usize>>,
+) {
+    let mut out = Vec::new();
+    let mut code_spans = Vec::new();
+    let mut struck = Vec::new();
+    for (line_start, line) in lines(text) {
+        let range = line_start..line_start + line.len();
+        if skip
+            .iter()
+            .any(|s| s.start < range.end && range.start < s.end)
+        {
+            continue;
+        }
+        let body = block_markers(line, line_start, &mut out);
+        let spans = inline_code(line, line_start, body, &mut out);
+        for (open, close, c) in emphasis(line, line_start, body, &spans) {
+            if c == b'~' {
+                struck.push(open.end..close.start);
+            }
+            out.push((open, Conceal::Hide));
+            out.push((close, Conceal::Hide));
+        }
+        code_spans.extend(spans);
+    }
+    (out, code_spans, struck)
 }
 
 fn is_tick(text: &str, r: &Range<usize>) -> bool {
@@ -226,15 +257,15 @@ fn inline_code(
     spans
 }
 
-/// `**bold**`, `*italic*`, `__bold__`, `_italic_`, `~~strike~~`: the
-/// markers are hidden when they pair up on the line.
+/// `**bold**`, `*italic*`, `__bold__`, `_italic_`, `~~strike~~`: marker
+/// pairs on the line, as (opening, closing, marker character).
 fn emphasis(
     line: &str,
     at: usize,
     from: usize,
     code: &[Range<usize>],
-    out: &mut Vec<(Range<usize>, Conceal)>,
-) {
+) -> Vec<(Range<usize>, Range<usize>, u8)> {
+    let mut pairs = Vec::new();
     let b = line.as_bytes();
     let in_code = |i: usize| code.iter().any(|c| c.start <= at + i && at + i < c.end);
     // Delimiter runs: (start, char, length).
@@ -272,8 +303,7 @@ fn emphasis(
         });
         if let Some(z) = close {
             let e = runs[z].0;
-            out.push((at + s..at + s + n, Conceal::Hide));
-            out.push((at + e..at + e + n, Conceal::Hide));
+            pairs.push((at + s..at + s + n, at + e..at + e + n, c));
             used[a] = true;
             used[z] = true;
             for u in used.iter_mut().take(z).skip(a + 1) {
@@ -281,6 +311,7 @@ fn emphasis(
             }
         }
     }
+    pairs
 }
 
 /// The byte range of the lines that `selection` touches, from the start of
@@ -343,6 +374,13 @@ mod tests {
     fn leaves_code_front_matter_and_odd_markers_alone() {
         let text = "---\ntags: [a]\n---\n```\n# not **a** heading\n```\nsnake_case_name 2 * 3 * 4 **open\n> [!note] Title\n`= this.x`\n";
         assert!(show(text).is_empty(), "{:?}", show(text));
+    }
+
+    #[test]
+    fn struck_text_between_tildes() {
+        let t = "a ~~gone~~ b ~~x~ `~~c~~`\n```\n~~no~~\n```\n";
+        let got: Vec<&str> = struck(t).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(got, ["gone"]);
     }
 
     #[test]

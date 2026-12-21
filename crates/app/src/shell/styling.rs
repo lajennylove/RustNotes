@@ -1,16 +1,21 @@
-//! The editor's take on live preview: Obsidian syntax is styled in the
-//! source (links, tags, highlights, comments, with their markup dimmed) and
-//! links show the same hover preview as in the reading view.
+//! Obsidian syntax styled in the editor (links, tags, comments, with their
+//! markup dimmed; `==highlights==` filled, `~~strikethrough~~` struck) and
+//! link hover previews like the reading view's. Live Preview
+//! (`live_preview.rs`) hides the markup on top of this.
 //!
-//! The editor cannot hide characters inside a line or draw widgets in it, so
-//! the markup stays visible, only quieter.
+//! Highlights are range fills, not text backgrounds: the editor paints
+//! fills the way it paints search matches.
 
 use super::Shell;
 use app_core::reading;
 use app_core::styling::{self, Style};
-use gpui::{App, Context, FontStyle, HighlightStyle, Hsla, Task, WeakEntity, Window};
+use gpui::{
+    App, Context, FontStyle, HighlightStyle, Hsla, StrikethroughStyle, Task, WeakEntity, Window, px,
+};
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{EditorState, HoverProvider, Rope, TextDecoration};
+use gpui_component::input::{
+    EditorState, HoverProvider, RangeDecoration, RangeDecorationStyle, Rope, TextDecoration,
+};
 use std::sync::Arc;
 
 /// Longest note styled, in bytes; beyond it the editor shows plain
@@ -53,8 +58,8 @@ impl Shell {
                 continue;
             }
             let text = open.doc.text();
-            let decorations = if text.len() > STYLE_LIMIT {
-                Vec::new()
+            let (decorations, fills) = if text.len() > STYLE_LIMIT {
+                (Vec::new(), Vec::new())
             } else {
                 let table = self.link_table();
                 let spans = styling::spans(text, &|link| {
@@ -64,15 +69,41 @@ impl Shell {
                 let looks = Looks {
                     muted: cx.theme().muted_foreground,
                     link: super::theme::link_color(cx),
-                    highlight: super::theme::highlight_color(cx),
                 };
-                spans
+                let highlight = super::theme::highlight_color(cx);
+                let fills = spans
+                    .iter()
+                    .filter(|(_, style)| *style == Style::Highlight)
+                    .map(|(range, _)| {
+                        RangeDecoration::new(range.clone())
+                            .with_style(RangeDecorationStyle::Fill)
+                            .with_color(highlight)
+                    })
+                    .collect();
+                let struck = HighlightStyle {
+                    strikethrough: Some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    }),
+                    ..Default::default()
+                };
+                let mut decorations: Vec<TextDecoration> = spans
                     .into_iter()
                     .map(|(range, style)| TextDecoration::new(range, looks.of(style)))
-                    .collect()
+                    .collect();
+                // Struck text may hold links: its own decorations, sharing
+                // no property with those.
+                decorations.extend(
+                    app_core::livepreview::struck(text)
+                        .into_iter()
+                        .map(|r| TextDecoration::new(r, struck)),
+                );
+                decorations.sort_by_key(|d| (d.range.start, d.range.end));
+                (decorations, fills)
             };
             let open = self.docs.get_mut(&path).expect("checked above");
             open.decorations.set(decorations, cx);
+            open.fills.set(fills, cx);
             open.restyle = false;
             open.styled_generation = generation;
         }
@@ -105,7 +136,6 @@ impl Shell {
 struct Looks {
     muted: Hsla,
     link: Hsla,
-    highlight: Hsla,
 }
 
 impl Looks {
@@ -128,10 +158,8 @@ impl Looks {
                 background_color: Some(self.link.opacity(0.1)),
                 ..Default::default()
             },
-            Style::Highlight => HighlightStyle {
-                background_color: Some(self.highlight),
-                ..Default::default()
-            },
+            // Filled by a range decoration (see the module docs).
+            Style::Highlight => HighlightStyle::default(),
             Style::Comment => HighlightStyle {
                 color: Some(self.muted),
                 font_style: Some(FontStyle::Italic),
