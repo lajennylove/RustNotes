@@ -14,6 +14,8 @@ pub struct Session {
     pub expanded: Vec<String>,
     pub sidebar: bool,
     pub search_side: bool,
+    /// The right sidebar's pane ("outline", "backlinks" or "links"), when shown.
+    pub right: Option<String>,
 }
 
 const FORMAT: u64 = 1;
@@ -52,6 +54,7 @@ impl Session {
             "expanded": self.expanded,
             "sidebar": self.sidebar,
             "side": if self.search_side { "search" } else { "files" },
+            "right": self.right,
         })
         .to_string()
     }
@@ -74,6 +77,7 @@ impl Session {
                 .unwrap_or_default(),
             sidebar: v["sidebar"].as_bool().unwrap_or(true),
             search_side: v["side"] == "search",
+            right: v["right"].as_str().map(String::from),
         })
     }
 }
@@ -130,10 +134,12 @@ mod tests {
             expanded: vec!["Projects".into()],
             sidebar: false,
             search_side: true,
+            right: Some("backlinks".into()),
         };
         let back = Session::from_json(&s.to_json(), |p| p != "Gone.md").unwrap();
         assert_eq!(back.expanded, ["Projects"]);
         assert!(!back.sidebar && back.search_side);
+        assert_eq!(back.right.as_deref(), Some("backlinks"));
         let ws = &back.workspace;
         assert_eq!(ws.panes.len(), 2);
         assert_eq!(ws.active_pane, 1);

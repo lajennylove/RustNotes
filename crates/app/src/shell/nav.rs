@@ -107,6 +107,24 @@ impl Shell {
 
     /// Moves the cursor to a heading or `^block` of an open note.
     fn jump_to(&mut self, path: &str, subpath: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.docs.get(path) else {
+            return;
+        };
+        match links::locate(open.doc.text(), subpath) {
+            Some(at) => self.jump_to_offset(path, at, window, cx),
+            None => self.status = Some(format!("#{subpath} was not found in {path}.").into()),
+        }
+    }
+
+    /// Puts the cursor of `path`'s editor at byte `at`, and in the reading
+    /// view scrolls that block to the top.
+    pub(super) fn jump_to_offset(
+        &mut self,
+        path: &str,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let reading = self
             .workspace
             .pane()
@@ -115,18 +133,14 @@ impl Shell {
         let Some(open) = self.docs.get_mut(path) else {
             return;
         };
-        let text = open.doc.text();
-        match links::locate(text, subpath) {
-            Some(at) => {
-                let (line, col) = links::line_col(text, at);
-                open.editor.update(cx, |e, cx| {
-                    e.set_cursor_position(Position::new(line, col), window, cx)
-                });
-                if reading {
-                    open.reveal = Some((at, std::time::Instant::now()));
-                }
-            }
-            None => self.status = Some(format!("#{subpath} was not found in {path}.").into()),
+        let (line, col) = links::line_col(open.doc.text(), at);
+        open.editor.update(cx, |e, cx| {
+            e.set_cursor_position(Position::new(line, col), window, cx)
+        });
+        if reading {
+            open.reveal = Some((at, std::time::Instant::now()));
+        } else {
+            gpui::Focusable::focus_handle(&open.editor, cx).focus(window, cx);
         }
     }
 
@@ -142,6 +156,7 @@ impl Shell {
             },
             sidebar: self.sidebar,
             search_side: self.side == Side::Search,
+            right: self.right.shown.then(|| self.right.pane.name().to_string()),
         }
     }
 
@@ -161,6 +176,10 @@ impl Shell {
         self.workspace = s.workspace;
         self.expanded = s.expanded.into_iter().collect();
         self.sidebar = s.sidebar;
+        if let Some(pane) = s.right.as_deref().and_then(super::panes::Pane::from_name) {
+            self.right.shown = true;
+            self.right.pane = pane;
+        }
         self.side = if s.search_side {
             Side::Search
         } else {

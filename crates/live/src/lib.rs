@@ -67,6 +67,12 @@ pub struct NoteData {
     pub derived: OnceLock<Arc<dyn Any + Send + Sync>>,
 }
 
+impl AsRef<str> for NoteData {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
 type Slot = Arc<OnceLock<Result<Arc<NoteData>, LoadError>>>;
 
 #[derive(Debug, Clone)]

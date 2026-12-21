@@ -99,6 +99,26 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "app:toggle-right-sidebar",
+        name: "Toggle right sidebar",
+        default_keys: &[],
+    },
+    Command {
+        id: "outline:open",
+        name: "Outline: Show outline",
+        default_keys: &[],
+    },
+    Command {
+        id: "backlink:open",
+        name: "Backlinks: Show backlinks",
+        default_keys: &[],
+    },
+    Command {
+        id: "outgoing-links:open",
+        name: "Outgoing links: Show outgoing links",
+        default_keys: &[],
+    },
+    Command {
         id: "workspace:edit-file-title",
         name: "Rename file",
         default_keys: &[(&[], "F2")],

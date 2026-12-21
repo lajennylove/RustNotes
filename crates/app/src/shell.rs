@@ -5,6 +5,7 @@ mod drag;
 mod files;
 mod math;
 mod nav;
+mod panes;
 mod props;
 mod reading;
 mod search;
@@ -161,6 +162,7 @@ pub struct Shell {
     selected: usize,
     status: Option<SharedString>,
     sidebar: bool,
+    right: panes::RightSidebar,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -298,6 +300,7 @@ impl Shell {
             selected: 0,
             status: warning.map(Into::into),
             sidebar: true,
+            right: Default::default(),
             notes,
             _subscriptions: subscriptions,
         };
@@ -686,6 +689,10 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "app:toggle-left-sidebar" => self.sidebar = !self.sidebar,
+            "app:toggle-right-sidebar" => self.right.shown = !self.right.shown,
+            "outline:open" => self.show_pane(panes::Pane::Outline, cx),
+            "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
+            "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
             "global-search:open" => self.open_search(window, cx),
             "editor:follow-link" => self.follow_link(false, window, cx),
             "editor:open-link-in-new-leaf" => self.follow_link(true, window, cx),
@@ -1346,6 +1353,11 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_reading(window, cx);
         self.prepare_styling(cx);
+        self.prepare_panes(cx);
+        let right = self
+            .right
+            .shown
+            .then(|| self.render_right_sidebar(cx).into_any_element());
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| self.render_pane(i, cx).into_any_element())
             .collect();
@@ -1367,7 +1379,8 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .when(self.sidebar, |d| d.child(self.render_sidebar(cx)))
-                    .children(panes),
+                    .children(panes)
+                    .children(right),
             )
             .child(self.render_status(cx))
             .when(self.overlay.is_some(), |d| d.child(self.render_overlay(cx)))

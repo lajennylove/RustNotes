@@ -214,6 +214,7 @@ dependencies = [
  "markdown",
  "math",
  "mcp",
+ "ofm",
  "rayon",
  "resolve",
  "search",
