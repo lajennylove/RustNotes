@@ -20,6 +20,7 @@ pub mod session;
 pub mod settings;
 pub mod styling;
 pub mod tags;
+pub mod templater;
 pub mod templates;
 pub mod tree;
 pub mod unique;

@@ -44,10 +44,20 @@ impl TemplateSettings {
         }
     }
 
+    /// From `templates.json`; without a folder there, Templater's
+    /// `templates_folder` (`.obsidian/plugins/templater-obsidian/data.json`).
     pub fn load(vault_root: &Path) -> Self {
-        std::fs::read_to_string(vault_root.join(".obsidian/templates.json"))
+        let mut s: Self = std::fs::read_to_string(vault_root.join(".obsidian/templates.json"))
             .map(|s| Self::parse(&s))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if s.folder.is_none() {
+            s.folder = std::fs::read_to_string(
+                vault_root.join(".obsidian/plugins/templater-obsidian/data.json"),
+            )
+            .ok()
+            .and_then(|j| templater_folder(&j));
+        }
+        s
     }
 
     /// The template notes among `paths` (Markdown files in the folder or
@@ -98,8 +108,24 @@ impl TemplateSettings {
     }
 }
 
+/// Templater's template folder setting.
+fn templater_folder(json: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let f = v["templates_folder"].as_str()?.trim().trim_matches('/');
+    (!f.is_empty()).then(|| f.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn templater_folder_setting() {
+        assert_eq!(
+            super::templater_folder(r#"{"templates_folder": "/Meta/Templates/"}"#).as_deref(),
+            Some("Meta/Templates")
+        );
+        assert_eq!(super::templater_folder(r#"{"templates_folder": ""}"#), None);
+    }
+
     use super::*;
     use jiff::civil::date;
 

@@ -133,8 +133,11 @@ impl Shell {
         let Some(open) = self.docs.get_mut(path) else {
             return;
         };
-        let (line, col) = links::line_col(open.doc.text(), at);
+        // The editor's own text: the document copy follows it a moment
+        // later, after an edit made just now.
         open.editor.update(cx, |e, cx| {
+            let text = e.value().to_string();
+            let (line, col) = links::line_col(&text, at.min(text.len()));
             e.set_cursor_position(Position::new(line, col), window, cx)
         });
         if reading {

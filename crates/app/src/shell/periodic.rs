@@ -6,6 +6,7 @@
 use super::{Overlay, Pick, Shell};
 use app_core::daily::DailySettings;
 use app_core::fuzzy;
+use app_core::templater;
 use app_core::templates::TemplateSettings;
 use app_core::unique::UniqueSettings;
 use gpui::{Context, SharedString, Window};
@@ -69,6 +70,7 @@ impl Shell {
     ) {
         let now = Zoned::now().datetime();
         let exists = self.vault.resolve(&path).is_ok_and(|p| p.is_file());
+        let mut cursor = None;
         if !exists {
             let date = settings.date_of(&path).unwrap_or(now.date());
             let content = match &settings.template {
@@ -81,7 +83,10 @@ impl Shell {
                         // does.
                         let mut fill = TemplateSettings::load(self.vault.root());
                         fill.date_format = settings.format.clone();
-                        fill.fill(&String::from_utf8_lossy(&c.bytes), &title, at)
+                        let text = fill.fill(&String::from_utf8_lossy(&c.bytes), &title, at);
+                        let (text, at) = self.templater(text, &path, at);
+                        cursor = at;
+                        text
                     }
                     Err(_) => {
                         self.status =
@@ -98,6 +103,9 @@ impl Shell {
             }
         }
         self.open(&path, false, window, cx);
+        if let Some(at) = cursor {
+            self.jump_to_offset(&path, at, window, cx);
+        }
     }
 
     /// Unique note creator: a new note named by the time (settings in
@@ -107,13 +115,19 @@ impl Shell {
         let now = Zoned::now().datetime();
         let vault = self.vault.clone();
         let path = settings.path_for(now, &|p| vault.resolve(p).is_ok_and(|a| a.exists()));
+        let mut cursor = None;
         let content = match &settings.template {
             Some(t) => match self.vault.read(t) {
-                Ok(c) => TemplateSettings::load(self.vault.root()).fill(
-                    &String::from_utf8_lossy(&c.bytes),
-                    &note_title(&path),
-                    now,
-                ),
+                Ok(c) => {
+                    let text = TemplateSettings::load(self.vault.root()).fill(
+                        &String::from_utf8_lossy(&c.bytes),
+                        &note_title(&path),
+                        now,
+                    );
+                    let (text, at) = self.templater(text, &path, now);
+                    cursor = at;
+                    text
+                }
                 Err(_) => {
                     self.status = Some(format!("Unique note template {t} was not found.").into());
                     String::new()
@@ -127,6 +141,49 @@ impl Shell {
             return;
         }
         self.open(&path, false, window, cx);
+        if let Some(at) = cursor {
+            self.jump_to_offset(&path, at, window, cx);
+        }
+    }
+
+    /// Templater tags in `text` (a template being put into `target`) filled
+    /// in; the cursor's byte offset if the template sets one.
+    fn templater(&mut self, text: String, target: &str, now: DateTime) -> (String, Option<usize>) {
+        if !templater::has_tags(&text) {
+            return (text, None);
+        }
+        let current = match self.docs.get(target) {
+            Some(o) => o.doc.text().to_string(),
+            None => self
+                .vault
+                .read(target)
+                .map(|c| String::from_utf8_lossy(&c.bytes).into_owned())
+                .unwrap_or_default(),
+        };
+        let frontmatter = |key: &str| frontmatter_value(&current, key);
+        let meta = self
+            .vault
+            .resolve(target)
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok());
+        let local = |t: std::io::Result<std::time::SystemTime>| {
+            let t = jiff::Timestamp::try_from(t.ok()?).ok()?;
+            Some(t.to_zoned(jiff::tz::TimeZone::system()).datetime())
+        };
+        let root = self.vault.root().to_string_lossy().into_owned();
+        let file = templater::FileInfo {
+            path: target,
+            vault_root: &root,
+            created: meta.as_ref().and_then(|m| local(m.created())),
+            modified: meta.as_ref().and_then(|m| local(m.modified())),
+            frontmatter: &frontmatter,
+            selection: "",
+        };
+        let out = templater::render(&text, &file, now);
+        if let Some(w) = out.warnings.first() {
+            self.status = Some(w.clone().into());
+        }
+        (out.text, out.cursor)
     }
 
     /// The templates matching `query`, for the "Insert template" picker.
@@ -190,7 +247,15 @@ impl Shell {
         };
         let filled =
             TemplateSettings::load(self.vault.root()).fill(&text, &note_title(&path), now());
+        let (filled, cursor) = self.templater(filled, &path, now());
+        let start = self
+            .docs
+            .get(&path)
+            .map(|o| o.editor.read(cx).selected_range().start);
         self.insert_text(filled, window, cx);
+        if let (Some(at), Some(start)) = (cursor, start) {
+            self.jump_to_offset(&path, start + at, window, cx);
+        }
     }
 
     /// Inserts the date (or `time`) in the Templates formats.
@@ -247,4 +312,24 @@ fn now() -> DateTime {
 /// A note's title: its file name without folders or `.md`.
 fn note_title(path: &str) -> String {
     resolve::strip_md(resolve::basename(path)).to_string()
+}
+
+/// A plain frontmatter value (`key: value` on one line, quotes removed).
+fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    let body = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    for line in body.lines() {
+        let line = line.trim_end();
+        if line == "---" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim() == key
+        {
+            let v = v.trim();
+            return Some(v.trim_matches(|c| c == '"' || c == '\'').to_string());
+        }
+    }
+    None
 }
