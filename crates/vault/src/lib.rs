@@ -10,7 +10,11 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
-use walkdir::WalkDir;
+
+pub mod network;
+pub mod walk;
+
+pub use network::is_network_path;
 
 /// Folders at the vault root that RustNotes must never list or modify through note APIs.
 pub const RESERVED_DIRS: &[&str] = &[".obsidian", ".obsidian-mcp", ".git", ".trash", ".backup"];
@@ -54,6 +58,8 @@ pub struct FileContent {
 #[derive(Debug, Clone)]
 pub struct Vault {
     root: PathBuf,
+    /// Whether the vault is on a network file system, checked once.
+    network: std::sync::OnceLock<bool>,
 }
 
 impl Vault {
@@ -63,7 +69,10 @@ impl Vault {
         if !root.join(".obsidian").is_dir() {
             return Err(VaultError::NotAVault(root));
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            network: std::sync::OnceLock::new(),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -96,53 +105,33 @@ impl Vault {
         Ok(out)
     }
 
+    /// Whether the vault is on a network file system (checked once).
+    pub fn is_network(&self) -> bool {
+        *self
+            .network
+            .get_or_init(|| network::is_network_path(&self.root))
+    }
+
+    /// Threads to use for listing or reading many files of this vault.
+    pub fn io_threads(&self) -> usize {
+        walk::io_threads(self.is_network())
+    }
+
+    /// Every visible file and folder, listed with several threads.
+    pub fn listing(&self) -> walk::Listing {
+        walk::walk(&self.root, self.io_threads())
+    }
+
     /// All user files in the vault, as sorted vault-relative paths with `/` separators.
     /// Hidden folders (including every reserved one) and symlinks are skipped.
     pub fn files(&self) -> Vec<String> {
-        let mut out: Vec<String> = WalkDir::new(&self.root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .filter_map(|e| {
-                let rel = e.path().strip_prefix(&self.root).ok()?;
-                let parts: Vec<String> = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                Some(parts.join("/"))
-            })
-            .collect();
-        out.sort();
-        out
+        self.listing().files.into_iter().map(|f| f.path).collect()
     }
 
     /// Like [`Vault::files`], with each file's size and modification time
     /// (taken from the directory listing, so no extra reads).
     pub fn files_with_meta(&self) -> Vec<FileMeta> {
-        let mut out: Vec<FileMeta> = WalkDir::new(&self.root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file())
-            .filter_map(|e| {
-                let rel = e.path().strip_prefix(&self.root).ok()?;
-                let parts: Vec<String> = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                let meta = e.metadata().ok()?;
-                Some(FileMeta {
-                    path: parts.join("/"),
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                })
-            })
-            .collect();
-        out.sort_by(|a, b| a.path.cmp(&b.path));
-        out
+        self.listing().files
     }
 
     /// Markdown notes only.

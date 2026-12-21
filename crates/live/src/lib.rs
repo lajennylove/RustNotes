@@ -120,6 +120,8 @@ fn key(rel: &str) -> Key {
 struct Inner {
     root: PathBuf,
     options: Options,
+    /// Threads for listing and loading (many on network file systems).
+    threads: usize,
     files: RwLock<BTreeMap<Key, FileState>>,
     /// Every visible folder (empty ones included).
     dirs: RwLock<std::collections::BTreeSet<Key>>,
@@ -148,14 +150,9 @@ impl std::fmt::Debug for LiveVault {
     }
 }
 
-/// True for UNC paths (`\\server\share`, `\\?\UNC\...`), where change
-/// notifications are less reliable.
-pub fn is_network_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.starts_with(r"\\?\UNC\")
-        || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
-        || s.starts_with("//")
-}
+/// Whether a folder is on a network file system (UNC paths, mapped drives,
+/// network mounts on Linux and macOS): such vaults get periodic rescans.
+pub use vault::is_network_path;
 
 fn hidden(rel: &str) -> bool {
     rel.split('/').any(|part| part.starts_with('.'))
@@ -175,49 +172,18 @@ fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
     rel.match_indices('/').map(move |(i, _)| &rel[..i])
 }
 
-/// What a walk found: files with size and modification time, and folders.
-#[derive(Default)]
-struct Found {
-    files: Vec<(String, u64, Option<SystemTime>)>,
-    dirs: Vec<String>,
-}
-
-/// Lists every visible file and folder under `dir`.
-fn walk(root: &Path, dir: &Path, out: &mut Found) {
-    let Ok(items) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for item in items.flatten() {
-        if item.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let Ok(ft) = item.file_type() else { continue };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = item.path();
-        if ft.is_dir() {
-            if let Some(rel) = relative(root, &path) {
-                out.dirs.push(rel);
-            }
-            walk(root, &path, out);
-        } else if ft.is_file() {
-            // On Windows this comes from the directory listing itself: no extra I/O.
-            if let (Ok(meta), Some(rel)) = (item.metadata(), relative(root, &path)) {
-                out.files.push((rel, meta.len(), meta.modified().ok()));
-            }
-        }
-    }
-}
-
 impl Inner {
     fn rescan(&self) {
-        let mut found = Found::default();
-        walk(&self.root, &self.root, &mut found);
+        let found = vault::walk::walk(&self.root, self.threads);
         *self.dirs.write().unwrap() = found.dirs.iter().map(|d| key(d)).collect();
         let mut files = self.files.write().unwrap();
         let mut next = BTreeMap::new();
-        for (rel, len, mtime) in found.files {
+        for vault::FileMeta {
+            path: rel,
+            len,
+            modified: mtime,
+        } in found.files
+        {
             let k = key(&rel);
             let state = match files.remove(&k) {
                 Some(old) if old.same_as(len, mtime) => old,
@@ -270,18 +236,19 @@ impl Inner {
                 }
             }
             Ok(meta) if meta.is_dir() => {
-                let mut found = Found::default();
-                walk(&self.root, &abs, &mut found);
+                // Paths come relative to the folder: put `rel/` in front.
+                let found = vault::walk::walk(&abs, self.threads);
                 {
                     let mut dirs = self.dirs.write().unwrap();
                     dirs.retain(|(_, r)| !r.starts_with(&prefix));
-                    dirs.extend(found.dirs.iter().map(|d| key(d)));
+                    dirs.extend(found.dirs.iter().map(|d| key(&format!("{prefix}{d}"))));
                 }
                 self.add_dirs(crate::ancestors(rel).chain([rel]));
                 let mut files = self.files.write().unwrap();
                 files.retain(|(_, r), _| !r.starts_with(&prefix));
-                for (r, len, mtime) in found.files {
-                    files.insert(key(&r), FileState::new(len, mtime));
+                for f in found.files {
+                    let r = format!("{prefix}{}", f.path);
+                    files.insert(key(&r), FileState::new(f.len, f.modified));
                 }
             }
             // Gone (or became a symlink): drop it and anything below it.
@@ -341,6 +308,7 @@ impl LiveVault {
         let inner = Arc::new(Inner {
             root,
             options,
+            threads: vault::walk::io_threads(network),
             files: RwLock::new(BTreeMap::new()),
             dirs: RwLock::default(),
             notes: Mutex::new(None),
@@ -493,9 +461,20 @@ impl LiveVault {
     pub fn warm(&self) {
         use rayon::prelude::*;
         let notes = self.markdown_under("");
-        notes.par_iter().for_each(|f| {
-            let _ = self.load(f);
-        });
+        let load = || {
+            notes.par_iter().for_each(|f| {
+                let _ = self.load(f);
+            })
+        };
+        // Network reads mostly wait: use more threads than the CPU has.
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(self.inner.threads)
+            .thread_name(|i| format!("vault-load-{i}"))
+            .build()
+        {
+            Ok(pool) if self.inner.threads > rayon::current_num_threads() => pool.install(load),
+            _ => load(),
+        }
     }
 
     /// Re-checks paths now (vault-relative), e.g. right after writing them.

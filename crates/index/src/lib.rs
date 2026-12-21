@@ -216,15 +216,30 @@ impl Index {
         }
         drop(cached);
         let reused_count = reused.len();
-        let mut parsed: Vec<_> = to_parse
-            .par_iter()
-            .map(|f| {
-                (
-                    f.path.clone(),
-                    parse_note(vault, &f.path, f.len, f.modified),
-                )
-            })
-            .collect();
+        let read_all = || -> Vec<_> {
+            to_parse
+                .par_iter()
+                .map(|f| {
+                    (
+                        f.path.clone(),
+                        parse_note(vault, &f.path, f.len, f.modified),
+                    )
+                })
+                .collect()
+        };
+        // On a network file system each read mostly waits for the server:
+        // more threads than the CPU has keep more reads in flight.
+        let threads = vault.io_threads();
+        let mut parsed = match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("index-read-{i}"))
+            .build()
+        {
+            Ok(pool) if threads > rayon::current_num_threads() && to_parse.len() > 1 => {
+                pool.install(read_all)
+            }
+            _ => read_all(),
+        };
         parsed.extend(reused);
         let read_parse = t.elapsed();
 

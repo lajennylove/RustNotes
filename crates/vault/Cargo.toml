@@ -10,7 +10,6 @@ rust-version.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-walkdir.workspace = true
 
 [lints]
 workspace = true
