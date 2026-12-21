@@ -306,11 +306,56 @@ pub fn properties(raw: &str) -> Vec<Property> {
                 .collect();
             (items, false)
         } else {
-            (vec![unquote(value).to_string()], false)
+            (vec![scalar(value)], false)
         };
         out.push(Property { key, values, null });
     }
     out
+}
+
+/// A YAML scalar on one line: a quoted string up to its closing quote, or
+/// plain text before a ` #` comment.
+fn scalar(value: &str) -> String {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return out,
+                '\\' => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
+                    Some(c) => out.push(c),
+                    None => {}
+                },
+                c => out.push(c),
+            }
+        }
+        return value.to_string();
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = rest.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    return out;
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return value.to_string();
+    }
+    match value.find(" #") {
+        Some(i) => value[..i].trim_end().to_string(),
+        None => value.to_string(),
+    }
 }
 
 fn unquote(s: &str) -> &str {

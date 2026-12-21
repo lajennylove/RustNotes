@@ -184,3 +184,11 @@ fn comment_and_highlight_ranges() {
     // `====` is not a highlight.
     assert!(parse("a ==== b").highlights.is_empty());
 }
+
+#[test]
+fn property_scalars_drop_comments_and_quotes() {
+    let props =
+        ofm::properties("a: \"x # y\"  # note\nb: plain # note\nc: 'it''s'\nd: \"q\\\"e\"\n");
+    let values: Vec<&str> = props.iter().map(|p| p.values[0].as_str()).collect();
+    assert_eq!(values, ["x # y", "plain", "it's", "q\"e"]);
+}

@@ -152,27 +152,27 @@ fn is_image(path: &str) -> bool {
 }
 
 /// Renders the note at `path` with text `text`.
-/// Properties come first, as a table, like Obsidian's properties view.
 pub fn render(text: &str, path: &str, cx: &Context) -> Reading {
     let mut stack = vec![path.to_string()];
-    let mut r = render_inner(text, path, cx, &mut stack);
-    if !r.properties.is_empty() {
-        let mut table = String::from("| Property | Value |\n| --- | --- |\n");
-        for p in &r.properties {
-            let value = p.values.join(", ");
-            table.push_str(&format!(
-                "| {} | {} |\n",
-                escape(&p.key),
-                escape(&value).replace('\n', " ")
-            ));
-        }
-        table.push('\n');
-        for m in &mut r.map {
-            m.0 += table.len();
-        }
-        r.markdown.insert_str(0, &table);
+    render_inner(text, path, cx, &mut stack)
+}
+
+/// Properties as a Markdown table (for previews, which have no panel).
+pub fn properties_table(props: &[ofm::Property]) -> String {
+    if props.is_empty() {
+        return String::new();
     }
-    r
+    let mut table = String::from("| Property | Value |\n| --- | --- |\n");
+    for p in props {
+        let value = p.values.join(", ");
+        table.push_str(&format!(
+            "| {} | {} |\n",
+            escape(&p.key),
+            escape(&value).replace('\n', " ")
+        ));
+    }
+    table.push('\n');
+    table
 }
 
 fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -> Reading {
@@ -502,7 +502,7 @@ mod tests {
         assert_eq!(r.properties[0].key, "tags");
         assert_eq!(
             r.markdown,
-            "| Property | Value |\n| --- | --- |\n| tags | a |\n\n# Title\nSee [later](<rn:file/Ideas.md#Later>), [Ideas](<rn:file/Ideas.md>) and \
+            "# Title\nSee [later](<rn:file/Ideas.md#Later>), [Ideas](<rn:file/Ideas.md>) and \
              [Nope](<rn:new/Nope>).\nTagged [\\#todo](rn:tag/todo) <mark>bright</mark>  end\n\
              ![pic.png](<rn:file/img/pic.png>) [doc.pdf](<rn:file/doc.pdf>)\n```\n[[Ideas]] #notatag\n```\n"
         );

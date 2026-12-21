@@ -4,6 +4,7 @@
 mod drag;
 mod files;
 mod nav;
+mod props;
 mod reading;
 mod search;
 
@@ -40,6 +41,8 @@ struct OpenDoc {
     reading: Option<reading::ReadingCache>,
     /// A note offset the reading view should scroll to, and since when.
     reveal: Option<(usize, Instant)>,
+    /// The properties panel of the reading view.
+    props: Option<props::PropsPanel>,
     _subscription: Subscription,
 }
 
@@ -344,6 +347,7 @@ impl Shell {
                 last_edit: None,
                 reading: None,
                 reveal: None,
+                props: None,
                 _subscription: subscription,
             },
         );
@@ -635,6 +639,7 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "workspace:toggle-pin" => self.workspace.toggle_pin(),
+            "markdown:add-metadata-property" => self.open_add_property(window, cx),
             "markdown:toggle-preview" => {
                 self.workspace.toggle_reading();
                 self.focus_active_editor(window, cx);
@@ -1060,6 +1065,8 @@ impl Shell {
             Some(_) if reading_view.is_some() => div()
                 .flex_1()
                 .min_h_0()
+                .flex()
+                .flex_col()
                 .children(reading_view)
                 .into_any_element(),
             Some(path) => match self.docs.get(path) {
@@ -1310,8 +1317,8 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.prepare_reading(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_reading(window, cx);
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| self.render_pane(i, cx).into_any_element())
             .collect();

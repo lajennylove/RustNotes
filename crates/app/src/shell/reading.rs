@@ -123,7 +123,7 @@ pub(super) struct ReadingCache {
 
 impl Shell {
     /// Makes sure every visible tab in reading mode has an up-to-date view.
-    pub(super) fn prepare_reading(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown: Vec<String> = self
             .workspace
             .panes
@@ -135,6 +135,7 @@ impl Shell {
         for path in shown {
             self.update_reading(&path, cx);
             self.apply_reveal(&path, cx);
+            self.prepare_props(&path, window, cx);
         }
     }
 
@@ -264,7 +265,8 @@ impl Shell {
         let root: PathBuf = self.vault.root().to_path_buf();
         let weak_tip = weak.clone();
         let tip_root = root.clone();
-        TextView::new(&cache.view)
+        let props = self.render_props(path, cx);
+        let view = TextView::new(&cache.view)
             // Set on the element: it overrides the state's flag each frame.
             .scrollable(true)
             .size_full()
@@ -299,6 +301,13 @@ impl Shell {
                     this.toggle_task(&task_source, &task_reading, e, window, cx)
                 });
             })
+            .into_any_element();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(props)
+            .child(div().flex_1().min_h_0().child(view))
             .into_any_element()
     }
 
@@ -325,7 +334,8 @@ impl Shell {
                 while !text.is_char_boundary(end) {
                     end -= 1;
                 }
-                self.render_reading(&path, &text[..end]).markdown
+                let r = self.render_reading(&path, &text[..end]);
+                reading::properties_table(&r.properties) + &r.markdown
             }
             Target::File { path, .. } if is_image(&path) => format!("![]({url})"),
             Target::File { path, .. } => reading::escape(&path),
@@ -400,6 +410,24 @@ impl Shell {
             if event.checked() { "[x]" } else { "[ ]" },
             &text[range.end..]
         );
+        self.replace_text(path, new, window, cx);
+    }
+
+    /// Replaces a note's text after an edit made outside the editor (a
+    /// checkbox, a property); autosave writes it like typed text.
+    pub(super) fn replace_text(
+        &mut self,
+        path: &str,
+        new: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.docs.get_mut(path) else {
+            return;
+        };
+        if open.doc.text() == new {
+            return;
+        }
         open.doc.set_text(new.clone());
         open.last_edit = Some(Instant::now());
         open.editor.update(cx, |e, cx| e.set_value(new, window, cx));

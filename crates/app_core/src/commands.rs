@@ -64,6 +64,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Ctrl", "Shift"], "Tab")],
     },
     Command {
+        id: "markdown:add-metadata-property",
+        name: "Add file property",
+        default_keys: &[(&["Mod"], ";")],
+    },
+    Command {
         id: "markdown:toggle-preview",
         name: "Toggle reading view",
         default_keys: &[(&["Mod"], "E")],

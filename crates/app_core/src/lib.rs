@@ -6,6 +6,7 @@ pub mod document;
 pub mod fuzzy;
 pub mod hotkeys;
 pub mod links;
+pub mod properties;
 pub mod reading;
 pub mod session;
 pub mod tree;
