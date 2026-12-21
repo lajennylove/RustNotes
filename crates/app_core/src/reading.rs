@@ -99,7 +99,13 @@ pub fn parse_url(url: &str) -> Target {
     }
 }
 
-fn file_url(path: &str, subpath: Option<&str>) -> String {
+/// The URL of a note that does not exist yet (see [`parse_url`]).
+pub fn new_url(target: &str) -> String {
+    format!("rn:new/{}", encode_uri_component(target))
+}
+
+/// The URL of a vault file (see [`parse_url`]).
+pub fn file_url(path: &str, subpath: Option<&str>) -> String {
     let mut url = format!(
         "rn:file/{}",
         path.split('/')

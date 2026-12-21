@@ -7,6 +7,7 @@ mod nav;
 mod props;
 mod reading;
 mod search;
+mod styling;
 
 use app_core::commands::{self, COMMANDS};
 use app_core::document::{DiskReaction, DiskState, Document, SaveOutcome};
@@ -43,6 +44,11 @@ struct OpenDoc {
     reveal: Option<(usize, Instant)>,
     /// The properties panel of the reading view.
     props: Option<props::PropsPanel>,
+    /// The editor's styling of Obsidian syntax ([`styling`]).
+    decorations: gpui_component::input::TextDecorationCollection,
+    /// The text or vault changed since it was styled.
+    restyle: bool,
+    styled_generation: u64,
     _subscription: Subscription,
 }
 
@@ -145,6 +151,8 @@ pub struct Shell {
     saved_session: String,
     workspace: Workspace,
     docs: HashMap<String, OpenDoc>,
+    /// See [`Shell::link_table`].
+    link_table: std::cell::RefCell<Option<(u64, std::sync::Arc<resolve::LinkTable>)>>,
     keymap: Keymap,
     overlay: Option<Overlay>,
     overlay_input: Entity<InputState>,
@@ -281,6 +289,7 @@ impl Shell {
             saved_session: String::new(),
             workspace: Workspace::default(),
             docs: HashMap::new(),
+            link_table: Default::default(),
             keymap,
             overlay: None,
             overlay_input,
@@ -323,6 +332,16 @@ impl Shell {
             state.set_value(text, window, cx);
             state
         });
+        let shell = cx.entity().downgrade();
+        let decorations = editor.update(cx, |e, cx| {
+            e.lsp_mut().hover_provider = Some(std::rc::Rc::new(styling::LinkHover {
+                shell,
+                editor: cx.entity().downgrade(),
+            }));
+            // Providers set after the text take effect only after a refresh.
+            e.refresh(cx);
+            e.create_decorations_collection(Vec::new(), cx)
+        });
         let subscription = cx.subscribe_in(
             &editor,
             window,
@@ -333,6 +352,7 @@ impl Shell {
                     if let Some(open) = this.docs.values_mut().find(|o| &o.editor == editor) {
                         open.doc.set_text(value);
                         open.last_edit = Some(Instant::now());
+                        open.restyle = true;
                         cx.notify();
                     }
                 }
@@ -348,6 +368,9 @@ impl Shell {
                 reading: None,
                 reveal: None,
                 props: None,
+                decorations,
+                restyle: true,
+                styled_generation: 0,
                 _subscription: subscription,
             },
         );
@@ -473,6 +496,7 @@ impl Shell {
         open.stamp = now;
         match open.doc.disk_changed(&self.vault) {
             Ok(DiskReaction::Reloaded) => {
+                open.restyle = true;
                 let text = open.doc.text().to_string();
                 open.editor.update(cx, |e, cx| {
                     let old = e.value().to_string();
@@ -529,6 +553,7 @@ impl Shell {
             }
         } else {
             open.doc.take_theirs();
+            open.restyle = true;
             let text = open.doc.text().to_string();
             open.editor
                 .update(cx, |e, cx| e.set_value(text, window, cx));
@@ -1319,6 +1344,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_reading(window, cx);
+        self.prepare_styling(cx);
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| self.render_pane(i, cx).into_any_element())
             .collect();

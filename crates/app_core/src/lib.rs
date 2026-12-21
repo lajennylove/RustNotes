@@ -9,5 +9,6 @@ pub mod links;
 pub mod properties;
 pub mod reading;
 pub mod session;
+pub mod styling;
 pub mod tree;
 pub mod workspace;

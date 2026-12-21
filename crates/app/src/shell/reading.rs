@@ -312,7 +312,7 @@ impl Shell {
     }
 
     /// What the hover preview of a reading-view link shows.
-    fn preview_markdown(&self, url: &str) -> String {
+    pub(super) fn preview_markdown(&self, url: &str) -> String {
         match reading::parse_url(url) {
             Target::File { path, subpath } if super::files::is_note(&path) => {
                 let text = match self.docs.get(&path) {
@@ -430,6 +430,7 @@ impl Shell {
         }
         open.doc.set_text(new.clone());
         open.last_edit = Some(Instant::now());
+        open.restyle = true;
         open.editor.update(cx, |e, cx| e.set_value(new, window, cx));
         cx.notify();
     }
