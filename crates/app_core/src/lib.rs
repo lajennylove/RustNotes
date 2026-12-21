@@ -2,6 +2,7 @@
 //! (`app`) and future mobile shells drive these types.
 
 pub mod backlinks;
+pub mod bookmarks;
 pub mod commands;
 pub mod daily;
 pub mod document;

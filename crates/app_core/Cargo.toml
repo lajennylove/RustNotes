@@ -13,7 +13,8 @@ ofm.workspace = true
 rayon.workspace = true
 regex.workspace = true
 resolve.workspace = true
-serde_json.workspace = true
+# Key order kept, so bookmarks.json is written back in Obsidian's order.
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 vault.workspace = true
 

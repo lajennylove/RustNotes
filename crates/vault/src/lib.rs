@@ -199,6 +199,52 @@ impl Vault {
         Ok(etag(bytes))
     }
 
+    /// The path of an Obsidian settings file such as `bookmarks.json`. Only
+    /// plain `.json` names directly in `.obsidian/`; `workspace.json` and
+    /// `workspace-mobile.json` belong to Obsidian and are refused.
+    fn config_path(&self, name: &str) -> Result<PathBuf> {
+        let plain = !name.is_empty()
+            && name.ends_with(".json")
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\', ':']);
+        if !plain || name.starts_with("workspace") {
+            return Err(VaultError::InvalidPath(format!(".obsidian/{name}")));
+        }
+        Ok(self.root.join(".obsidian").join(name))
+    }
+
+    /// Reads `.obsidian/<name>`; `None` when it does not exist.
+    pub fn read_config(&self, name: &str) -> Result<Option<FileContent>> {
+        match fs::read(self.config_path(name)?) {
+            Ok(bytes) => {
+                let etag = etag(&bytes);
+                Ok(Some(FileContent { bytes, etag }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Replaces `.obsidian/<name>` atomically if it still has etag
+    /// `if_match` (`None`: it must not exist yet). Returns the new etag.
+    pub fn write_config(&self, name: &str, bytes: &[u8], if_match: Option<&str>) -> Result<String> {
+        let path = self.config_path(name)?;
+        let actual = match fs::read(&path) {
+            Ok(current) => Some(etag(&current)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if actual.as_deref() != if_match {
+            return Err(VaultError::Conflict {
+                expected: if_match.unwrap_or("missing").to_string(),
+                actual: actual.unwrap_or_else(|| "missing".to_string()),
+            });
+        }
+        let tmp = self.temp_file_for(&path, bytes)?;
+        tmp.persist(&path).map_err(|e| e.error)?;
+        Ok(etag(bytes))
+    }
+
     /// Writes `bytes` to a temporary file next to `path`, so the final rename is atomic.
     fn temp_file_for(&self, path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
         let dir = path.parent().unwrap_or(&self.root);
@@ -222,6 +268,23 @@ mod tests {
         fs::create_dir(dir.path().join(".obsidian")).unwrap();
         let vault = Vault::open(dir.path()).unwrap();
         (dir, vault)
+    }
+
+    #[test]
+    fn config_files_are_checked() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join(".obsidian")).unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        assert!(v.read_config("bookmarks.json").unwrap().is_none());
+        for bad in ["workspace.json", "../x.json", "a/b.json", "x.txt", ".json"] {
+            assert!(v.write_config(bad, b"{}", None).is_err(), "{bad}");
+        }
+        let tag = v.write_config("bookmarks.json", b"{}", None).unwrap();
+        assert!(v.write_config("bookmarks.json", b"{1}", None).is_err());
+        assert!(v.write_config("bookmarks.json", b"[]", Some(&tag)).is_ok());
+        let now = v.read_config("bookmarks.json").unwrap().unwrap();
+        assert_eq!(now.bytes, b"[]");
+        assert!(v.write_config("bookmarks.json", b"{}", Some(&tag)).is_err());
     }
 
     #[test]

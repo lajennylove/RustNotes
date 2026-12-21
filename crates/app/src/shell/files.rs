@@ -204,6 +204,7 @@ impl Shell {
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
                 self.workspace.rename(from, &to);
+                self.bookmarks_moved(from, &to);
                 if let Some(mut open) = self.docs.remove(from) {
                     open.doc.set_path(to.clone());
                     self.docs.insert(to.clone(), open);
@@ -250,6 +251,7 @@ impl Shell {
             Ok(data) => {
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
+                self.bookmarks_moved(from, &to);
                 self.rebuild_tree();
                 self.reveal(&to);
                 self.status = Some(
@@ -349,6 +351,7 @@ impl Shell {
                         self.recheck(&new, window, cx);
                     }
                 }
+                self.bookmarks_moved(from, &to);
                 let prefix = format!("{from}/");
                 let expanded: Vec<String> = self.expanded.drain().collect();
                 self.expanded = expanded

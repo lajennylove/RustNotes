@@ -104,6 +104,26 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "bookmarks:open",
+        name: "Bookmarks: Show bookmarks",
+        default_keys: &[],
+    },
+    Command {
+        id: "bookmarks:bookmark-current-view",
+        name: "Bookmarks: Bookmark…",
+        default_keys: &[],
+    },
+    Command {
+        id: "bookmarks:unbookmark-current-view",
+        name: "Bookmarks: Remove bookmark",
+        default_keys: &[],
+    },
+    Command {
+        id: "bookmarks:bookmark-current-search",
+        name: "Bookmarks: Bookmark current search",
+        default_keys: &[],
+    },
+    Command {
         id: "daily-notes",
         name: "Daily notes: Open today's daily note",
         default_keys: &[],

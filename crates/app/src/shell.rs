@@ -1,6 +1,7 @@
 //! The main window: file explorer, search pane, panes with tabs, editors,
 //! quick switcher, command palette and status bar.
 
+mod bookmarks;
 mod drag;
 mod files;
 mod math;
@@ -131,6 +132,7 @@ enum Pick {
 enum Side {
     Files,
     Search,
+    Bookmarks,
 }
 
 pub struct Shell {
@@ -145,6 +147,7 @@ pub struct Shell {
     seen_generation: u64,
     tree_scroll: UniformListScrollHandle,
     side: Side,
+    bookmarks: bookmarks::BookmarkFile,
     search_input: Entity<InputState>,
     search: search::SearchState,
     search_task: Option<Task<()>>,
@@ -287,6 +290,7 @@ impl Shell {
             seen_generation: 0,
             tree_scroll: UniformListScrollHandle::new(),
             side: Side::Files,
+            bookmarks: Default::default(),
             search_input,
             search: Default::default(),
             search_task: None,
@@ -477,6 +481,10 @@ impl Shell {
         }
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
+        }
+        // Obsidian may change bookmarks.json while both are open.
+        if self.side == Side::Bookmarks && self.sidebar {
+            changed |= self.refresh_bookmarks();
         }
         self.save_session();
         if changed {
@@ -697,6 +705,10 @@ impl Shell {
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
             "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
+            "bookmarks:open"
+            | "bookmarks:bookmark-current-view"
+            | "bookmarks:unbookmark-current-view"
+            | "bookmarks:bookmark-current-search" => self.bookmark_command(id, window, cx),
             "daily-notes" => self.open_daily(None, window, cx),
             "daily-notes:goto-prev" => self.open_daily(Some(false), window, cx),
             "daily-notes:goto-next" => self.open_daily(Some(true), window, cx),
@@ -968,6 +980,8 @@ impl Shell {
                     cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
                         if side == Side::Search {
                             this.open_search(window, cx);
+                        } else if side == Side::Bookmarks {
+                            this.run_command("bookmarks:open", window, cx);
                         } else {
                             this.side = side;
                             cx.notify();
@@ -983,6 +997,7 @@ impl Shell {
             .py_1()
             .child(tab("side-files", "Files", Side::Files))
             .child(tab("side-search", "Search", Side::Search))
+            .child(tab("side-bookmarks", "Bookmarks", Side::Bookmarks))
             .child(div().flex_1())
             .when(self.side == Side::Files, |d| {
                 d.child(
@@ -1004,6 +1019,7 @@ impl Shell {
         let body = match self.side {
             Side::Files => self.render_files_area(cx).into_any_element(),
             Side::Search => self.render_search(cx).into_any_element(),
+            Side::Bookmarks => self.render_bookmarks(cx),
         };
         let theme = cx.theme();
         div()
