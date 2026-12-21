@@ -130,7 +130,7 @@ impl MarkdownPlugin for DisplayMath {
             } => row.child(img(image).w(px(width)).h(px(height))),
             Formula::Pending | Formula::Failed => row.child(
                 div()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("$${tex}$$")),
             ),

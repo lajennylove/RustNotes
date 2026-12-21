@@ -6,6 +6,7 @@ mod canvas;
 mod drag;
 mod files;
 mod math;
+mod mermaid;
 mod nav;
 mod panes;
 mod periodic;

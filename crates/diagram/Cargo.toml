@@ -1,0 +1,18 @@
+[package]
+name = "diagram"
+description = "Mermaid diagrams to SVG, through merman"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Mermaid in Rust (MIT OR Apache-2.0). Default features only: they leave out
+# the EPL-2.0 ELK layout (never enable `layout-elk` or
+# `layout-mermaid-legacy`). Its CSS parsing pulls in Servo's cssparser,
+# cssparser-macros and dtoa-short (MPL-2.0, used unmodified; approved
+# exception, see NOTICE.md).
+merman = "=0.13.1"
+
+[lints]
+workspace = true

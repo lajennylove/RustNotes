@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 # Typst (crates/math) needs 1.92.
-rust-version = "1.92"
+rust-version = "1.95"
 
 [workspace.dependencies]
 vault = { path = "crates/vault" }
@@ -21,6 +21,7 @@ index = { path = "crates/index" }
 live = { path = "crates/live" }
 mcp = { path = "crates/mcp" }
 math = { path = "crates/math" }
+diagram = { path = "crates/diagram" }
 base64 = "0.22"
 memchr = "2"
 notify = "9"
