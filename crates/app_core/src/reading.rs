@@ -299,7 +299,11 @@ fn link_markdown(
     }
     if !path.to_lowercase().ends_with(".md") {
         let name = escape(resolve::basename(&path));
-        return format!("[{name}](<{}>)", file_url(&path, None));
+        let link = format!("[{name}](<{}>)", file_url(&path, None));
+        return match attachment_kind(&path) {
+            Some(kind) => format!("**{kind}** {link}"),
+            None => link,
+        };
     }
     // A note embed: inlined as a quote when it stands on its own line.
     let line_start = text[..link.range.start].rfind('\n').map_or(0, |i| i + 1);
@@ -337,6 +341,18 @@ fn link_markdown(
         }
     }
     quoted.trim_end().to_string()
+}
+
+/// What an embedded file is, for the label in front of its link: the reading
+/// view cannot play or page through it, so a click opens it in the system app.
+fn attachment_kind(path: &str) -> Option<&'static str> {
+    let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "pdf" => "PDF",
+        "mp3" | "wav" | "m4a" | "ogg" | "3gp" | "flac" | "opus" => "Audio",
+        "mp4" | "webm" | "ogv" | "mov" | "mkv" => "Video",
+        _ => return None,
+    })
 }
 
 /// The part of a note a `#heading` or `#^block` subpath points at: a heading
@@ -510,7 +526,7 @@ mod tests {
             r.markdown,
             "# Title\nSee [later](<rn:file/Ideas.md#Later>), [Ideas](<rn:file/Ideas.md>) and \
              [Nope](<rn:new/Nope>).\nTagged [\\#todo](rn:tag/todo) <mark>bright</mark>  end\n\
-             ![pic.png](<rn:file/img/pic.png>) [doc.pdf](<rn:file/doc.pdf>)\n```\n[[Ideas]] #notatag\n```\n"
+             ![pic.png](<rn:file/img/pic.png>) **PDF** [doc.pdf](<rn:file/doc.pdf>)\n```\n[[Ideas]] #notatag\n```\n"
         );
         assert_eq!(
             parse_url("rn:file/img/pic.png"),
@@ -573,6 +589,19 @@ mod tests {
         let cx = cx_with(&table, &load_self);
         let r = render("![[A]]", "A.md", &cx);
         assert_eq!(r.markdown, "[A](<rn:file/A.md>)");
+    }
+
+    #[test]
+    fn file_embeds_are_labelled_links() {
+        let table = LinkTable::new(["A.md", "doc.pdf", "talk.mp3", "data.csv"]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let r = render("![[doc.pdf]] ![[talk.mp3]] ![[data.csv]]", "A.md", &cx);
+        assert_eq!(
+            r.markdown,
+            "**PDF** [doc.pdf](<rn:file/doc.pdf>) **Audio** [talk.mp3](<rn:file/talk.mp3>) \
+             [data.csv](<rn:file/data.csv>)"
+        );
     }
 
     #[test]

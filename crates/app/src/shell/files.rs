@@ -35,6 +35,22 @@ pub(super) fn join(folder: &str, name: &str) -> String {
 }
 
 impl Shell {
+    /// Opens a file RustNotes does not show itself (a PDF, a picture, a
+    /// recording) in the system's default app. Canvases and bases wait for
+    /// their own views: another app might rewrite them.
+    pub(super) fn open_attachment(&mut self, path: &str, cx: &mut Context<Self>) {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".canvas") || lower.ends_with(".base") {
+            self.status = Some(format!("{path} cannot be opened in RustNotes yet.").into());
+        } else {
+            match self.vault.resolve(path) {
+                Ok(full) => cx.open_with_system(&full),
+                Err(e) => self.status = Some(format!("Cannot open {path}: {e}").into()),
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn rebuild_tree(&mut self) {
         self.seen_generation = self.live.generation();
         let files = self.live.files();
@@ -580,10 +596,7 @@ impl Shell {
                                     let new_tab = m.control || m.platform;
                                     this.open(&path, new_tab, window, cx);
                                 } else {
-                                    this.status = Some(
-                                        format!("{path} cannot be opened in RustNotes yet.").into(),
-                                    );
-                                    cx.notify();
+                                    this.open_attachment(&path, cx);
                                 }
                             }))
                             .on_mouse_down(

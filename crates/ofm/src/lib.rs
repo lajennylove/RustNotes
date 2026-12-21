@@ -133,11 +133,11 @@ pub fn parse(src: &str) -> Document {
                 fence = Some(f);
                 continue;
             }
-            if let Some(rest) = trimmed.strip_prefix("$$") {
-                if !rest.contains("$$") {
-                    in_math = true;
-                    continue;
-                }
+            if let Some(rest) = trimmed.strip_prefix("$$")
+                && !rest.contains("$$")
+            {
+                in_math = true;
+                continue;
             }
             if let Some((level, text_start)) = heading_prefix(trimmed) {
                 let text = trimmed[text_start..]
@@ -155,10 +155,11 @@ pub fn parse(src: &str) -> Document {
 
         let was_in_comment = comment.is_some();
         scan_inline(line, base, start, &mut comment, &mut doc);
-        if !was_in_comment && comment.is_none() {
-            if let Some(block) = block_id(line, base) {
-                doc.block_ids.push(block);
-            }
+        if !was_in_comment
+            && comment.is_none()
+            && let Some(block) = block_id(line, base)
+        {
+            doc.block_ids.push(block);
         }
     }
     if let Some(start) = comment {

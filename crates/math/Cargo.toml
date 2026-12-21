@@ -1,0 +1,22 @@
+[package]
+name = "math"
+description = "LaTeX math to SVG: mitex turns it into Typst math, Typst lays it out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# LaTeX to Typst (Apache-2.0); its Typst helper definitions are in assets/mitex.
+mitex = "=0.2.4"
+# The command table MiTeX converts with, built at runtime from our
+# assets/mitex (see `spec()`), so it names Typst 0.15's symbols.
+mitex-spec = "=0.2.4"
+serde_json.workspace = true
+# Typst's layout engine and SVG export (Apache-2.0).
+typst = "=0.15.1"
+typst-layout = "=0.15.1"
+typst-svg = "=0.15.1"
+
+[lints]
+workspace = true

@@ -400,7 +400,9 @@ fn acquire_lock(
                 std::thread::spawn(move || {
                     while !flag.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(500));
-                        if started.elapsed().as_secs() % 5 == 0 && !flag.load(Ordering::Relaxed) {
+                        if started.elapsed().as_secs().is_multiple_of(5)
+                            && !flag.load(Ordering::Relaxed)
+                        {
                             let _ = std::fs::write(&owner_path, &body);
                         }
                     }

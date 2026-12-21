@@ -216,10 +216,10 @@ fn tags_block(text: &str, b: Bounds) -> Option<Range<usize>> {
         let content = line.trim_end_matches(['\n', '\r']);
         match start {
             None => {
-                if let Some(rest) = content.strip_prefix("tags") {
-                    if rest.trim_start().starts_with(':') {
-                        start = Some(pos);
-                    }
+                if let Some(rest) = content.strip_prefix("tags")
+                    && rest.trim_start().starts_with(':')
+                {
+                    start = Some(pos);
                 }
             }
             Some(s) => {

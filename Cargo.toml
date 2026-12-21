@@ -1,12 +1,15 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Patched copies of third-party crates (see each one's NOTICE.md).
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.85"
+# Typst (crates/math) needs 1.92.
+rust-version = "1.92"
 
 [workspace.dependencies]
 vault = { path = "crates/vault" }
@@ -17,6 +20,7 @@ app_core = { path = "crates/app_core" }
 index = { path = "crates/index" }
 live = { path = "crates/live" }
 mcp = { path = "crates/mcp" }
+math = { path = "crates/math" }
 base64 = "0.22"
 memchr = "2"
 notify = "9"
@@ -40,3 +44,8 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[patch.crates-io]
+# MiTeX 0.2.4 prints Typst names from its built-in table even when given
+# another one; the copy fixes that (third_party/mitex/NOTICE.md).
+mitex = { path = "third_party/mitex" }

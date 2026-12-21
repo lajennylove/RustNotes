@@ -3,6 +3,7 @@
 
 mod drag;
 mod files;
+mod math;
 mod nav;
 mod props;
 mod reading;

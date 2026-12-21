@@ -61,8 +61,7 @@ impl Shell {
         let path = match target {
             Some(p) if super::files::is_note(&p) => p,
             Some(p) => {
-                self.status = Some(format!("{p} cannot be opened in RustNotes yet.").into());
-                cx.notify();
+                self.open_attachment(&p, cx);
                 return;
             }
             None => {

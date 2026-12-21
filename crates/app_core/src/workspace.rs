@@ -252,11 +252,11 @@ impl Workspace {
     }
 
     pub fn select_tab(&mut self, pane: usize, tab: usize) {
-        if let Some(p) = self.panes.get_mut(pane) {
-            if tab < p.tabs.len() {
-                p.active = tab;
-                self.active_pane = pane;
-            }
+        if let Some(p) = self.panes.get_mut(pane)
+            && tab < p.tabs.len()
+        {
+            p.active = tab;
+            self.active_pane = pane;
         }
     }
 
@@ -313,23 +313,21 @@ impl Workspace {
 
     pub fn go_back(&mut self) {
         let pane = self.pane_mut();
-        if let Some(tab) = pane.tabs.get_mut(pane.active) {
-            if let Some(prev) = tab.back.pop() {
-                if let Some(cur) = tab.path.replace(prev) {
-                    tab.forward.push(cur);
-                }
-            }
+        if let Some(tab) = pane.tabs.get_mut(pane.active)
+            && let Some(prev) = tab.back.pop()
+            && let Some(cur) = tab.path.replace(prev)
+        {
+            tab.forward.push(cur);
         }
     }
 
     pub fn go_forward(&mut self) {
         let pane = self.pane_mut();
-        if let Some(tab) = pane.tabs.get_mut(pane.active) {
-            if let Some(next) = tab.forward.pop() {
-                if let Some(cur) = tab.path.replace(next) {
-                    tab.back.push(cur);
-                }
-            }
+        if let Some(tab) = pane.tabs.get_mut(pane.active)
+            && let Some(next) = tab.forward.pop()
+            && let Some(cur) = tab.path.replace(next)
+        {
+            tab.back.push(cur);
         }
     }
 

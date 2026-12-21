@@ -31,9 +31,12 @@ fn callout_color(kind: &str) -> Hsla {
     rgb(hex).into()
 }
 
-/// The reading view's Markdown extensions: callouts as coloured blocks.
+/// The reading view's Markdown extensions: callouts as coloured blocks, and
+/// typeset math.
 static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
-    let mut ext = MarkdownExtensions::default();
+    let mut ext = MarkdownExtensions::default()
+        .plugin(super::math::DisplayMath)
+        .plugin(super::math::InlineMath);
     for names in reading::CALLOUT_KINDS {
         let color = callout_color(names[0]);
         ext = ext.block_surface(names[0], move |_, _| {

@@ -217,15 +217,15 @@ fn handle(server: &Server, guard: &Guard, mut request: tiny_http::Request) {
         // No server-initiated stream and no sessions to delete.
         return respond(request, 405, None, &[("Allow", "POST")]);
     }
-    if let Some(v) = header(&request, "MCP-Protocol-Version") {
-        if !PROTOCOL_VERSIONS.contains(&v) {
-            return respond(
-                request,
-                400,
-                Some(error_body("Unsupported MCP-Protocol-Version.")),
-                &[],
-            );
-        }
+    if let Some(v) = header(&request, "MCP-Protocol-Version")
+        && !PROTOCOL_VERSIONS.contains(&v)
+    {
+        return respond(
+            request,
+            400,
+            Some(error_body("Unsupported MCP-Protocol-Version.")),
+            &[],
+        );
     }
     if let Some(accept) = header(&request, "Accept") {
         let ok = accept.split(',').any(|a| {
