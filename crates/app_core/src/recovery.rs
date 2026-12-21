@@ -118,6 +118,25 @@ impl Recovery {
         std::fs::write(new.join("path"), to)
     }
 
+    /// Moves the snapshots of every note inside folder `from` with it when
+    /// the folder is renamed or moved to `to`. Returns how many notes'
+    /// snapshots moved.
+    pub fn rename_folder(&self, from: &str, to: &str) -> std::io::Result<usize> {
+        let prefix = format!("{}/", from.trim_end_matches('/'));
+        let to = to.trim_end_matches('/');
+        let mut moved = 0;
+        for note in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let Ok(rel) = std::fs::read_to_string(note.path().join("path")) else {
+                continue;
+            };
+            if let Some(rest) = rel.strip_prefix(&prefix) {
+                self.rename(&rel, &format!("{to}/{rest}"))?;
+                moved += 1;
+            }
+        }
+        Ok(moved)
+    }
+
     /// Removes snapshots older than `history_ms` (and emptied folders).
     pub fn prune(&self, now_ms: i64, history_ms: i64) {
         for note in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
@@ -197,6 +216,14 @@ mod tests {
         r.rename("A.md", "B/A.md").unwrap();
         assert!(r.list("A.md").is_empty());
         assert_eq!(r.list("B/A.md").len(), 2);
+        // Folder moves take the notes inside, deeper ones too, and only them.
+        assert!(r.snapshot("B/C/D.md", "d", 1_000, 0).unwrap());
+        assert!(r.snapshot("Bee.md", "e", 1_000, 0).unwrap());
+        assert_eq!(r.rename_folder("B", "X/Y").unwrap(), 2);
+        assert!(r.list("B/A.md").is_empty());
+        assert_eq!(r.list("X/Y/C/D.md").len(), 1);
+        assert_eq!(r.list("Bee.md").len(), 1);
+        r.rename_folder("X/Y", "B").unwrap();
         r.prune(1_500 + HISTORY_MS, HISTORY_MS);
         assert_eq!(r.list("B/A.md").len(), 1);
         r.prune(10_000 + HISTORY_MS, HISTORY_MS);

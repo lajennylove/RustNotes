@@ -918,6 +918,7 @@ pub fn markdown(src: &str, cx: &Ctx) -> String {
             Some('x' | 'X' | '-') => "[x]",
             _ => "[ ]",
         };
+        crate::record_task(t.path, t.item.line);
         let mut s = format!("- {mark} {}", shown(cx, t, &q));
         if !q.hide_backlink {
             let mut link = cx.link(t.path, false);

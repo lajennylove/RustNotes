@@ -253,10 +253,16 @@ impl Shell {
     }
 
     /// A Dataview query in a note (a ```` ```dataview ```` block, or an
-    /// inline `` `= …` `` one), as Markdown.
-    pub(super) fn dataview_markdown(&self, src: &str, inline: bool, source: &str) -> String {
+    /// inline `` `= …` `` one), as Markdown, with its task lines' origins.
+    pub(super) fn dataview_markdown(
+        &self,
+        src: &str,
+        inline: bool,
+        source: &str,
+    ) -> (String, Vec<(String, u32)>) {
         let Some(vd) = self.note_data(dql::needs_times(src)) else {
-            return if inline { "…" } else { "*Loading query…*" }.into();
+            let md = if inline { "…" } else { "*Loading query…*" };
+            return (md.into(), Vec::new());
         };
         let cx = dql::Ctx {
             data: &vd.data,
@@ -265,16 +271,17 @@ impl Shell {
             now: ::bases::now(),
         };
         if inline {
-            dql::inline_markdown(src, &cx)
+            (dql::inline_markdown(src, &cx), Vec::new())
         } else {
-            dql::query_markdown(src, &cx)
+            dql::query_markdown_with_tasks(src, &cx)
         }
     }
 
-    /// A Tasks plugin query (a ```` ```tasks ```` block), as Markdown.
-    pub(super) fn tasks_markdown(&self, src: &str, source: &str) -> String {
+    /// A Tasks plugin query (a ```` ```tasks ```` block), as Markdown, with
+    /// its task lines' origins.
+    pub(super) fn tasks_markdown(&self, src: &str, source: &str) -> (String, Vec<(String, u32)>) {
         let Some(vd) = self.note_data(false) else {
-            return "*Loading tasks…*".into();
+            return ("*Loading tasks…*".into(), Vec::new());
         };
         let cx = dql::Ctx {
             data: &vd.data,
@@ -282,7 +289,7 @@ impl Shell {
             this: vd.data.index_of(source),
             now: ::bases::now(),
         };
-        dql::tasks::markdown(src, &cx)
+        dql::tasks_markdown_with_tasks(src, &cx)
     }
 
     /// The vault data for rendering into a note, if there is any (with file

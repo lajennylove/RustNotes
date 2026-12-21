@@ -226,6 +226,11 @@ impl Shell {
                 Some((n.id.clone(), md))
             })
             .collect();
+        // Cards with queries (```` ```tasks ````, Dataview, bases) asked for
+        // vault data: build it; its arrival redraws the canvas.
+        if let Some(times) = self.base_wanted.take().want {
+            self.request_base_data(times, cx);
+        }
         let doc = self.canvases.get_mut(path).expect("checked above");
         for (id, md) in wanted {
             match doc.views.get_mut(&id) {

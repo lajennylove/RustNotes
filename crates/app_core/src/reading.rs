@@ -20,9 +20,10 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "svg", "
 /// What the reading view needs to resolve links and embeds.
 /// (YAML, view name, showing note) to Markdown; see [`Context::base`].
 pub type BaseRenderer<'a> = dyn Fn(&str, Option<&str>, &str) -> String + 'a;
-/// (query, is an inline `= …` query, showing note) to Markdown; see
+/// (query, is an inline `= …` query, showing note) to Markdown, with the
+/// origin (vault path, 0-based line) of each task line in it, in order; see
 /// [`Context::dataview`].
-pub type DataviewRenderer<'a> = dyn Fn(&str, bool, &str) -> String + 'a;
+pub type DataviewRenderer<'a> = dyn Fn(&str, bool, &str) -> (String, Vec<(String, u32)>) + 'a;
 
 pub struct Context<'a> {
     pub table: &'a LinkTable,
@@ -50,9 +51,20 @@ pub struct Reading {
     pub markdown: String,
     /// Copied runs: (output start, source start, length), in order.
     map: Vec<(usize, usize, usize)>,
+    /// Checkboxes of query results: (output offset of `[`, the task's vault
+    /// path, its 0-based line), in order.
+    tasks: Vec<(usize, String, u32)>,
 }
 
 impl Reading {
+    /// The task a query-result checkbox at output offset `out` (its `[`)
+    /// shows: its vault path and 0-based line.
+    pub fn task_origin(&self, out: usize) -> Option<(&str, u32)> {
+        let i = self.tasks.binary_search_by_key(&out, |t| t.0).ok()?;
+        let (_, path, line) = &self.tasks[i];
+        Some((path, *line))
+    }
+
     /// The note offset that produced output offset `out`, if it was copied.
     pub fn source_offset(&self, out: usize) -> Option<usize> {
         let i = self
@@ -236,6 +248,7 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
             properties: Vec::new(),
             markdown: format!("````excalidraw\n{kind}\n{data}\n````\n"),
             map: Vec::new(),
+            tasks: Vec::new(),
         };
     }
     let doc = ofm::parse(text);
@@ -294,23 +307,23 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
             edits.push((range, format!("{}\n", base(&yaml, None, path).trim_end())));
         }
     }
+    // Query results' task origins, by the start of the block they replace.
+    let mut origins: Vec<(usize, Vec<(String, u32)>)> = Vec::new();
     if let Some(dataview) = cx.dataview {
         for (range, query) in fenced_blocks(text, "dataview") {
-            edits.push((
-                range,
-                format!("{}\n", dataview(&query, false, path).trim_end()),
-            ));
+            let (md, found) = dataview(&query, false, path);
+            origins.push((range.start, found));
+            edits.push((range, format!("{}\n", md.trim_end())));
         }
         for (range, expr) in inline_queries(text) {
-            edits.push((range, dataview(&expr, true, path)));
+            edits.push((range, dataview(&expr, true, path).0));
         }
     }
     if let Some(tasks) = cx.tasks {
         for (range, query) in fenced_blocks(text, "tasks") {
-            edits.push((
-                range,
-                format!("{}\n", tasks(&query, false, path).trim_end()),
-            ));
+            let (md, found) = tasks(&query, false, path);
+            origins.push((range.start, found));
+            edits.push((range, format!("{}\n", md.trim_end())));
         }
     }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
@@ -324,11 +337,18 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
             out.push_str(&text[range]);
         }
     };
+    let mut tasks = Vec::new();
     for (range, replacement) in edits {
         if range.start < at {
             continue; // overlaps an earlier edit (for example a tag in a comment)
         }
         copy(&mut out, &mut map, at..range.start);
+        if let Some((_, found)) = origins.iter().find(|(s, _)| *s == range.start) {
+            let boxes = checkbox_offsets(&replacement);
+            for (b, (p, l)) in boxes.into_iter().zip(found) {
+                tasks.push((out.len() + b, p.clone(), *l));
+            }
+        }
         out.push_str(&replacement);
         at = range.end;
     }
@@ -337,7 +357,62 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
         properties,
         markdown: out,
         map,
+        tasks,
     }
+}
+
+/// The offsets of the `[` of each task line (`- [ ] `, indented or not) in
+/// rendered Markdown, in order.
+fn checkbox_offsets(md: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in md.split_inclusive('\n') {
+        let body = line.trim_start_matches(' ');
+        let b = body.as_bytes();
+        if b.len() >= 5 && b[0] == b'-' && b[1] == b' ' && b[2] == b'[' && b[4] == b']' {
+            out.push(at + (line.len() - body.len()) + 2);
+        }
+        at += line.len();
+    }
+    out
+}
+
+/// Ticks (`checked`) or unticks the task box on 0-based line `line` of
+/// `text`, keeping everything else byte for byte; `None` if that line holds
+/// no task (the note changed since).
+pub fn set_task_line(text: &str, line: u32, checked: bool) -> Option<String> {
+    let start = if line == 0 {
+        0
+    } else {
+        text.match_indices('\n').nth(line as usize - 1)?.0 + 1
+    };
+    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let l = &text[start..end];
+    // Indentation and quote markers, then a list marker and a space.
+    let body = l.trim_start_matches([' ', '\t', '>']);
+    let mut i = l.len() - body.len();
+    let b = l.as_bytes();
+    if matches!(b.get(i), Some(b'-' | b'*' | b'+')) {
+        i += 1;
+    } else {
+        let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !matches!(b.get(i + digits), Some(b'.' | b')')) {
+            return None;
+        }
+        i += digits + 1;
+    }
+    if b.get(i) != Some(&b' ') || b.get(i + 1) != Some(&b'[') || b.get(i + 3) != Some(&b']') {
+        return None;
+    }
+    let inner = start + i + 2;
+    if !text.is_char_boundary(inner + 1) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..inner]);
+    out.push(if checked { 'x' } else { ' ' });
+    out.push_str(&text[inner + 1..]);
+    Some(out)
 }
 
 /// The text shown for a wikilink without an alias, like Obsidian.
@@ -777,8 +852,9 @@ mod tests {
         assert_eq!(&text[inline[0].0.clone()], "`= this.rating`");
         let table = LinkTable::new(["Note.md".to_string(), "Ideas.md".to_string()]);
         let load = |_: &str| None;
-        let dv =
-            |q: &str, inline: bool, source: &str| format!("DV[{}|{inline}|{source}]", q.trim());
+        let dv = |q: &str, inline: bool, source: &str| {
+            (format!("DV[{}|{inline}|{source}]", q.trim()), Vec::new())
+        };
         let cx = Context {
             table: &table,
             load: &load,
@@ -792,6 +868,53 @@ mod tests {
             out.starts_with("Rating DV[this.rating|true|Note.md], code `x = 1`, `$= js`\nDV[LIST [[Ideas]]|false|Note.md]\n```\n`= not here`"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn query_result_checkboxes_know_their_task() {
+        let text = "Intro\n```tasks\nnot done\n```\nAfter [ ] text\n";
+        let table = LinkTable::new(["Note.md".to_string()]);
+        let load = |_: &str| None;
+        let tasks = |_: &str, _: bool, _: &str| {
+            (
+                "- [ ] one\n    - [x] two\n\n*2 tasks*".to_string(),
+                vec![("A.md".to_string(), 3), ("B/C.md".to_string(), 0)],
+            )
+        };
+        let cx = Context {
+            table: &table,
+            load: &load,
+            mark: None,
+            base: None,
+            dataview: None,
+            tasks: Some(&tasks),
+        };
+        let r = render(text, "Note.md", &cx);
+        let first = r.markdown.find("[ ] one").unwrap();
+        let second = r.markdown.find("[x] two").unwrap();
+        assert_eq!(r.task_origin(first), Some(("A.md", 3)));
+        assert_eq!(r.task_origin(second), Some(("B/C.md", 0)));
+        assert_eq!(r.task_origin(r.markdown.find("[ ] text").unwrap()), None);
+    }
+
+    #[test]
+    fn task_lines_tick_in_place() {
+        let t = "# T\r\n- [ ] a\r\n\t* [x] b\n> 1. [ ] c\nplain [ ]\n";
+        assert_eq!(
+            set_task_line(t, 1, true).unwrap(),
+            "# T\r\n- [x] a\r\n\t* [x] b\n> 1. [ ] c\nplain [ ]\n"
+        );
+        assert_eq!(
+            set_task_line(t, 2, false).unwrap(),
+            "# T\r\n- [ ] a\r\n\t* [ ] b\n> 1. [ ] c\nplain [ ]\n"
+        );
+        assert_eq!(
+            set_task_line(t, 3, true).unwrap(),
+            "# T\r\n- [ ] a\r\n\t* [x] b\n> 1. [x] c\nplain [ ]\n"
+        );
+        assert_eq!(set_task_line(t, 4, true), None);
+        assert_eq!(set_task_line(t, 0, true), None);
+        assert_eq!(set_task_line(t, 9, true), None);
     }
 
     #[test]

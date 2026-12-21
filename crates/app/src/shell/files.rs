@@ -344,6 +344,9 @@ impl Shell {
         ) {
             Ok(data) => {
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
+                if let Some(store) = &self.recovery {
+                    let _ = store.rename_folder(from, &to);
+                }
                 let renamed = |p: &str| format!("{to}{}", &p[from.len()..]);
                 for old in open {
                     let new = renamed(&old);

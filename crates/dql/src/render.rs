@@ -175,6 +175,11 @@ fn task_md(cx: &Ctx, file: u32, item: u32, depth: usize, out: &mut String) {
         None => "",
     };
     let text = string_md(cx, &it.text);
+    if it.status.is_some()
+        && let Some(f) = cx.data.files.get(file as usize)
+    {
+        crate::record_task(&f.path, it.line);
+    }
     out.push_str(&format!("{indent}- {mark}{text}\n"));
     for &c in &it.children {
         task_md(cx, file, c, depth + 1, out);

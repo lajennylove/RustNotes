@@ -407,12 +407,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let marker = event.marker_range();
+        if let Some((task_path, line)) = reading.task_origin(marker.start) {
+            let task_path = task_path.to_string();
+            self.set_task_in_note(&task_path, line, event.checked(), window, cx);
+            return;
+        }
         let (Some(start), Some(last)) = (
             reading.source_offset(marker.start),
             reading.source_offset(marker.end.saturating_sub(1)),
         ) else {
             self.status =
-                Some("This checkbox is in an embedded note or a query result; open its note to change it.".into());
+                Some("This checkbox is in an embedded note; open its note to change it.".into());
             cx.notify();
             return;
         };
@@ -434,6 +439,47 @@ impl Shell {
             &text[range.end..]
         );
         self.replace_text(path, new, window, cx);
+    }
+
+    /// Ticks or unticks the task on 0-based `line` of note `path` (a query
+    /// result's checkbox). An open note is edited like typed text (saved by
+    /// autosave, one undo step); another is rewritten at once, only if it is
+    /// still what was read (etag).
+    fn set_task_in_note(
+        &mut self,
+        path: &str,
+        line: u32,
+        checked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let gone = || format!("The task in {path} changed; nothing was ticked.");
+        if let Some(open) = self.docs.get(path) {
+            match reading::set_task_line(open.doc.text(), line, checked) {
+                Some(new) => self.replace_text(path, new, window, cx),
+                None => self.status = Some(gone().into()),
+            }
+            cx.notify();
+            return;
+        }
+        let result = self
+            .vault
+            .read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|file| {
+                let text = String::from_utf8(file.bytes).map_err(|_| gone())?;
+                let new = reading::set_task_line(&text, line, checked).ok_or_else(gone)?;
+                self.vault
+                    .write(path, new.as_bytes(), Some(&file.etag))
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            // Seen at once (watchers on network shares are slow); query
+            // results redraw with the change.
+            Ok(_) => self.live.refresh_paths(&[path]),
+            Err(e) => self.status = Some(e.into()),
+        }
+        cx.notify();
     }
 
     /// Replaces a note's text after an edit made outside the editor (a
