@@ -194,6 +194,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "file-recovery:open",
+        name: "File recovery: Open local history",
+        default_keys: &[],
+    },
+    Command {
         id: "zk-prefixer",
         name: "Unique note creator: Create new unique note",
         default_keys: &[],

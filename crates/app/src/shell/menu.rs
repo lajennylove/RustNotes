@@ -29,6 +29,7 @@ const FILE: &[Entry] = &[
     Some(("Rename file", "workspace:edit-file-title")),
     Some(("Move file to…", "file-explorer:move-file")),
     Some(("Delete file", "app:delete-file")),
+    Some(("File recovery…", "file-recovery:open")),
     None,
     Some(("Close tab", "workspace:close")),
 ];

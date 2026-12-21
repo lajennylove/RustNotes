@@ -15,6 +15,7 @@ pub mod links;
 pub mod moment;
 pub mod properties;
 pub mod reading;
+pub mod recovery;
 pub mod session;
 pub mod settings;
 pub mod styling;

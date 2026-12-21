@@ -16,6 +16,7 @@ mod panes;
 mod periodic;
 mod props;
 mod reading;
+mod recovery;
 mod search;
 mod shortcuts;
 mod styling;
@@ -94,6 +95,10 @@ enum Overlay {
     ConfirmDeleteFolder {
         path: String,
     },
+    /// Snapshots of a note to restore.
+    Recovery {
+        path: String,
+    },
     /// File-explorer context menu at a window position.
     Menu {
         x: f32,
@@ -136,6 +141,10 @@ enum Pick {
     },
     Delete(String),
     DeleteFolder(String),
+    Restore {
+        path: String,
+        ms: i64,
+    },
     /// Opens another overlay (a prompt or picker).
     Ask(Overlay),
     Cancel,
@@ -178,6 +187,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// Where the window layout is kept (outside the vault), if anywhere.
     session_file: Option<std::path::PathBuf>,
+    /// Snapshots of notes (file recovery), outside the vault.
+    recovery: Option<app_core::recovery::Recovery>,
     saved_session: String,
     workspace: Workspace,
     docs: HashMap<String, OpenDoc>,
@@ -237,6 +248,7 @@ impl Shell {
         let root = std::fs::canonicalize(vault.root()).unwrap_or_else(|_| vault.root().into());
         let session_file = app_core::session::default_state_dir()
             .map(|dir| app_core::session::session_file(&dir, &root));
+        let recovery = recovery::open(&root);
         // List in the background: on a network share that can take seconds,
         // and the window should not wait for it.
         let options = live::Options {
@@ -326,6 +338,7 @@ impl Shell {
             tree_task: None,
             focus: cx.focus_handle(),
             session_file,
+            recovery,
             saved_session: String::new(),
             workspace: Workspace::default(),
             docs: HashMap::new(),
@@ -374,6 +387,8 @@ impl Shell {
             }
         };
         let text = doc.text().to_string();
+        // The text as found, so edits made here can be taken back later.
+        self.snapshot(path, &text, 0);
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language("markdown")
@@ -498,7 +513,9 @@ impl Shell {
             Ok(SaveOutcome::Saved) => {
                 open.stamp = stamp(&self.vault, path);
                 open.last_edit = None;
+                let text = open.doc.text().to_string();
                 self.live.refresh_paths(&[path]);
+                self.snapshot(path, &text, app_core::recovery::INTERVAL_MS);
             }
             Ok(SaveOutcome::Unchanged) => open.last_edit = None,
             Ok(SaveOutcome::Conflict) => {
@@ -793,6 +810,7 @@ impl Shell {
             "outline:open" => self.show_pane(panes::Pane::Outline, cx),
             "tag-pane:open" => self.show_pane(panes::Pane::Tags, cx),
             "zk-prefixer" => self.create_unique(window, cx),
+            "file-recovery:open" => self.open_recovery(window, cx),
             "backlink:open" => self.show_pane(panes::Pane::Backlinks, cx),
             "outgoing-links:open" => self.show_pane(panes::Pane::Links, cx),
             "bookmarks:open"
@@ -873,6 +891,7 @@ impl Shell {
             Overlay::Palette => ("Select a command…", String::new()),
             Overlay::Template => ("Find a template…", String::new()),
             Overlay::Theme => ("Choose a theme…", String::new()),
+            Overlay::Recovery { .. } => ("Snapshots, newest first…", String::new()),
             Overlay::Rename { from } => (
                 "New name (include folders to move it)",
                 // Notes hide `.md`; other files show their extension.
@@ -946,6 +965,13 @@ impl Shell {
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
             Some(Overlay::Template) => self.template_picks(&query),
             Some(Overlay::Theme) => self.theme_picks(&query, cx),
+            Some(Overlay::Recovery { path }) => {
+                let q = query.to_lowercase();
+                self.recovery_picks(path)
+                    .into_iter()
+                    .filter(|(label, _)| label.to_lowercase().contains(&q))
+                    .collect()
+            }
             Some(Overlay::ConfirmDelete { path }) => vec![
                 (
                     if files::is_note(path) {
@@ -1045,6 +1071,7 @@ impl Shell {
             Pick::Open(p) => self.open(&p, new_tab, window, cx),
             Pick::InsertTemplate(t) => self.insert_template(&t, window, cx),
             Pick::Theme(name) => self.choose_theme(name, cx),
+            Pick::Restore { path, ms } => self.restore_snapshot(&path, ms, window, cx),
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::Create(name) => {
                 let folder = self.new_note_folder();

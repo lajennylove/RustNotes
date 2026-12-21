@@ -71,6 +71,22 @@ fn edit_for(id: &str, text: &str, sel: std::ops::Range<usize>) -> Option<Edit> {
 }
 
 /// Bytes two strings share at the start, on a character boundary.
+/// Replacing `range` of `text` with `new`, narrowed to the bytes that
+/// differ: (range to replace, its new text).
+pub(super) fn minimal_edit<'a>(
+    text: &str,
+    range: std::ops::Range<usize>,
+    new: &'a str,
+) -> (std::ops::Range<usize>, &'a str) {
+    let old = &text[range.clone()];
+    let prefix = common_prefix(old, new);
+    let suffix = common_suffix(&old[prefix..], &new[prefix..]);
+    (
+        range.start + prefix..range.end - suffix,
+        &new[prefix..new.len() - suffix],
+    )
+}
+
 fn common_prefix(a: &str, b: &str) -> usize {
     a.char_indices()
         .zip(b.chars())
@@ -122,14 +138,14 @@ impl Shell {
                 };
                 // Only the bytes that differ are replaced, in one call, so
                 // the change is one step in the editor's undo history.
-                let old = &text[edit.range.clone()];
-                let prefix = common_prefix(old, &edit.text);
-                let suffix = common_suffix(&old[prefix..], &edit.text[prefix..]);
-                let start = edit.range.start + prefix;
-                let end = edit.range.end - suffix;
-                let new = &edit.text[prefix..edit.text.len() - suffix];
+                let (range, new) = minimal_edit(&text, edit.range.clone(), &edit.text);
                 let utf16 = |i: usize| text[..i].encode_utf16().count();
-                state.replace_text_in_range(Some(utf16(start)..utf16(end)), new, window, cx);
+                state.replace_text_in_range(
+                    Some(utf16(range.start)..utf16(range.end)),
+                    new,
+                    window,
+                    cx,
+                );
                 state.set_selected_range(edit.select, cx);
             }),
         }

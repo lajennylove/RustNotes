@@ -205,6 +205,9 @@ impl Shell {
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
                 self.workspace.rename(from, &to);
                 self.bookmarks_moved(from, &to);
+                if let Some(store) = &self.recovery {
+                    let _ = store.rename(from, &to);
+                }
                 if let Some(mut open) = self.docs.remove(from) {
                     open.doc.set_path(to.clone());
                     self.docs.insert(to.clone(), open);

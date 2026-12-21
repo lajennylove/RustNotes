@@ -82,11 +82,8 @@ impl Session {
     }
 }
 
-/// Writes `json` to `file` atomically; refuses a path inside the vault.
-pub fn save(file: &Path, json: &str, vault_root: &Path) -> std::io::Result<()> {
-    let dir = file
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no folder"))?;
+/// Fails when `dir` is, or would be created, inside the vault.
+pub(crate) fn outside_vault(dir: &Path, vault_root: &Path) -> std::io::Result<()> {
     // Check before creating anything: resolve the deepest existing ancestor.
     let mut existing = dir.to_path_buf();
     let mut rest = Vec::new();
@@ -107,6 +104,15 @@ pub fn save(file: &Path, json: &str, vault_root: &Path) -> std::io::Result<()> {
             "refusing to keep app state inside the vault",
         ));
     }
+    Ok(())
+}
+
+/// Writes `json` to `file` atomically; refuses a path inside the vault.
+pub fn save(file: &Path, json: &str, vault_root: &Path) -> std::io::Result<()> {
+    let dir = file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no folder"))?;
+    outside_vault(dir, vault_root)?;
     std::fs::create_dir_all(dir)?;
     let tmp = file.with_extension("json.tmp");
     {
