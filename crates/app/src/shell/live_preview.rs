@@ -53,9 +53,11 @@ const SEP: char = '\u{1}';
 #[derive(Default)]
 pub(super) struct Live {
     source: String,
-    conceals: Vec<(Range<usize>, Conceal)>,
+    /// Replacements with the element each belongs to.
+    conceals: Vec<(Range<usize>, Conceal, Range<usize>)>,
     objects: Vec<Placed>,
-    applied: Option<(bool, Range<usize>, u64)>,
+    /// Mode, the conceals and objects shown as source, typeset count.
+    applied: Option<(bool, Vec<usize>, u64)>,
     /// A formula was still being typeset at the last update.
     waiting: bool,
     /// Image sizes read from file headers.
@@ -220,6 +222,7 @@ fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> gpu
         }
         id if id.starts_with("diagram") => render_diagram(id, token, cx),
         id if id.starts_with("table") => render_table(id, token, cx),
+        id if id.starts_with("heading") => render_heading(id, token, cx),
         id if id.starts_with("image") => render_image(id, h),
         id if id.starts_with("math") => render_math(id, token, cx),
         _ => div().w(px(0.)).h(h).into_any_element(),
@@ -283,6 +286,46 @@ fn render_diagram(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::A
                 .left(px(left))
                 .w(px(w))
                 .h(px(ih)),
+        )
+        .into_any_element()
+}
+
+/// `heading SEP level SEP text`: the heading in the interface font, larger
+/// and bold, standing on its row (H1 and H2 rise into the spacer row above).
+fn render_heading(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
+    let theme = cx.theme();
+    let h = token.line_height();
+    let mut f = id.splitn(3, SEP).skip(1);
+    let level = f.next().unwrap_or("1");
+    let text = f.next().unwrap_or_default().to_string();
+    let scale = match level {
+        "1" => 1.6,
+        "2" => 1.35,
+        _ => 1.15,
+    };
+    let size = f32::from(theme.mono_font_size) * scale;
+    let color = theme
+        .highlight_theme
+        .style
+        .syntax
+        .style("title")
+        .and_then(|s| s.color)
+        .unwrap_or(theme.foreground);
+    div()
+        .h(h)
+        .max_w(token.available_width())
+        .flex()
+        .items_end()
+        .child(
+            div()
+                .font_family(theme.font_family.clone())
+                .text_size(px(size))
+                .line_height(px(size * 1.25))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(color)
+                .pb(px(1.))
+                .truncate()
+                .child(text),
         )
         .into_any_element()
 }
@@ -489,8 +532,9 @@ impl Shell {
         }
     }
 
-    /// Applies Live Preview to `editor` when its text, the lines its
+    /// Applies Live Preview to `editor` when its text, the elements its
     /// selection touches or the typeset formulas changed since the last time.
+    /// Only the elements the selection is in or next to show their source.
     pub(super) fn update_live(&mut self, editor: &Entity<EditorState>, cx: &mut Context<Self>) {
         let enabled = !self.source_mode;
         let table = self.link_table();
@@ -511,47 +555,66 @@ impl Shell {
             (live.conceals, live.objects) = if text.len() > LIMIT {
                 (Vec::new(), Vec::new())
             } else {
-                (livepreview::conceals(&text), livepreview::objects(&text))
+                (livepreview::elements(&text), livepreview::objects(&text))
             };
             live.source = text;
             live.applied = None;
         }
-        // A click on an image or formula selects its source: put the cursor
-        // after it instead, which shows that source for editing.
+        // A click on an object (image, formula, heading) selects its source:
+        // put the cursor after it instead, which shows that source.
         if let Some(p) = live.objects.iter().find(|p| p.range == selection) {
             selection = p.range.end..p.range.end;
             editor.update(cx, |e, cx| e.set_selected_range(selection.clone(), cx));
         }
-        // A click on a checkbox selects exactly it: the line keeps its
-        // tokens, or the click would never complete.
-        let on_token = live.conceals.iter().any(|(r, _)| *r == selection);
-        let mut lines = if on_token {
-            usize::MAX..usize::MAX
-        } else {
-            livepreview::touched_lines(&live.source, selection)
-        };
-        // A `$$` block is shown as source as a whole.
-        for p in &live.objects {
-            if p.block.start <= lines.end && lines.start <= p.block.end {
-                lines = lines.start.min(p.block.start)..lines.end.max(p.block.end);
+        // A click on a checkbox selects exactly it: nothing is shown as
+        // source, or the click would never complete.
+        let on_token = live.conceals.iter().any(|(r, ..)| *r == selection);
+        let near =
+            |e: &Range<usize>| !on_token && selection.start <= e.end && e.start <= selection.end;
+        // An object alone on its lines shows its source while the selection
+        // is on them; one in text while the selection is in or next to it.
+        let element = |p: &Placed| {
+            if p.alone {
+                p.block.clone()
+            } else {
+                p.range.clone()
             }
-        }
-        let key = (
-            enabled,
-            lines.clone(),
-            math::finished() + mermaid::finished(),
-        );
+        };
+        let shown_objects: Vec<usize> = (0..live.objects.len())
+            .filter(|&i| near(&element(&live.objects[i])))
+            .collect();
+        // Markup inside an object shown as source stays source.
+        let raw: Vec<Range<usize>> = shown_objects
+            .iter()
+            .map(|&i| live.objects[i].block.clone())
+            .collect();
+        let in_raw = |r: &Range<usize>| raw.iter().any(|b| b.start <= r.end && r.start <= b.end);
+        let shown_conceals: Vec<usize> = (0..live.conceals.len())
+            .filter(|&i| {
+                let (r, _, e) = &live.conceals[i];
+                near(e) || in_raw(r)
+            })
+            .collect();
+        let shown: Vec<usize> = shown_conceals
+            .iter()
+            .copied()
+            .chain(shown_objects.iter().map(|i| i + live.conceals.len()))
+            .collect();
+        let key = (enabled, shown, math::finished() + mermaid::finished());
         if live.applied.as_ref() == Some(&key) {
             return;
         }
-        let touched = |r: &Range<usize>| r.start <= lines.end && lines.start <= r.end;
         let line_no = |at: usize| live.source[..at].matches('\n').count();
         let mut tokens: Vec<(Range<usize>, String)> = Vec::new();
         let mut spacers = Vec::new();
         let mut waiting = false;
         if enabled {
-            for p in &live.objects {
-                if touched(&p.block) {
+            for (i, p) in live.objects.iter().enumerate() {
+                // Large headings keep their room while edited: no jumps.
+                if let Object::Heading { level: 1 | 2, .. } = p.object {
+                    spacers.push(Spacer::above(line_no(p.block.start), 1));
+                }
+                if shown_objects.contains(&i) {
                     continue;
                 }
                 // Rows the object covers, from its own row down; the rest
@@ -645,6 +708,9 @@ impl Shell {
                         // Rows fit in the table's own lines.
                         (table_id(align, rows, char_width), 0.0, false)
                     }
+                    Object::Heading { level, text } => {
+                        (format!("heading{SEP}{level}{SEP}{text}"), 0.0, false)
+                    }
                 };
                 let needed = (height / line_height).ceil() as usize;
                 let rows = if below {
@@ -659,10 +725,9 @@ impl Shell {
                 tokens.extend(p.hidden.iter().map(|r| (r.clone(), "hide".to_string())));
             }
             let taken: Vec<Range<usize>> = tokens.iter().map(|(r, _)| r.clone()).collect();
-            for (r, c) in &live.conceals {
-                // Tokens on the lines being edited would hide what is typed.
+            for (i, (r, c, _)) in live.conceals.iter().enumerate() {
                 let covered = taken.iter().any(|t| t.start < r.end && r.start < t.end);
-                if !touched(r) && !covered {
+                if !covered && !shown_conceals.contains(&i) {
                     tokens.push((r.clone(), conceal_id(*c)));
                 }
             }
@@ -670,7 +735,7 @@ impl Shell {
         let bands: Vec<(usize, &'static str)> = if enabled {
             live.conceals
                 .iter()
-                .filter_map(|(r, c)| match c {
+                .filter_map(|(r, c, _)| match c {
                     Conceal::Callout { kind, .. } | Conceal::CalloutBar { kind } => {
                         Some((line_no(r.start), *kind))
                     }

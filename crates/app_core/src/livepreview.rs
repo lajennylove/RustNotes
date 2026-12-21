@@ -35,7 +35,11 @@ pub enum Conceal {
 pub fn conceals(text: &str) -> Vec<(Range<usize>, Conceal)> {
     let skip = skipped_blocks(text);
     let skipped = |r: &Range<usize>| skip.iter().any(|s| s.start < r.end && r.start < s.end);
-    let (mut out, code_spans, _) = scan_lines(text, &skip);
+    let Scan {
+        conceals: mut out,
+        code: code_spans,
+        ..
+    } = scan_lines(text, &skip);
     for (r, style) in styling::spans(text, &|_| true) {
         if style == Style::Markup && !skipped(&r) && !text[r.clone()].contains('\n') {
             out.push((r, Conceal::Hide));
@@ -60,26 +64,75 @@ pub fn conceals(text: &str) -> Vec<(Range<usize>, Conceal)> {
     kept
 }
 
+/// [`conceals`], each with the span of the element it belongs to: the
+/// editor shows an element's markup as written while the cursor is in it or
+/// next to it. Emphasis, code spans, links, highlights and comments are
+/// elements; a heading's `#` belongs to its line; list, task, quote and
+/// callout markers are their own elements.
+pub fn elements(text: &str) -> Vec<(Range<usize>, Conceal, Range<usize>)> {
+    let skip = skipped_blocks(text);
+    let mut spans = scan_lines(text, &skip).elements;
+    let doc = ofm::parse(text);
+    spans.extend(doc.links.iter().map(|l| l.range.clone()));
+    spans.extend(doc.highlights.iter().cloned());
+    spans.extend(doc.comments.iter().cloned());
+    spans.extend(doc.tags.iter().map(|t| t.range.clone()));
+    // Smallest first, so each conceal takes the innermost element.
+    spans.sort_by_key(|r| r.len());
+    conceals(text)
+        .into_iter()
+        .map(|(r, c)| {
+            let element = match c {
+                Conceal::Hide => spans
+                    .iter()
+                    .find(|e| e.start <= r.start && r.end <= e.end)
+                    .cloned()
+                    .unwrap_or_else(|| line_around(text, r.start)),
+                _ => r.clone(),
+            };
+            (r, c, element)
+        })
+        .collect()
+}
+
+/// The line holding `at`, without its line ending.
+fn line_around(text: &str, at: usize) -> Range<usize> {
+    let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let to = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let to = if text[..to].ends_with('\r') {
+        to - 1
+    } else {
+        to
+    };
+    from..to
+}
+
 /// The text between paired `~~` markers, for a strikethrough; same rules as
 /// [`conceals`] (not in code, front matter or comments).
 pub fn struck(text: &str) -> Vec<Range<usize>> {
-    scan_lines(text, &skipped_blocks(text)).2
+    scan_lines(text, &skipped_blocks(text)).struck
+}
+
+/// What [`scan_lines`] finds.
+#[derive(Default)]
+struct Scan {
+    conceals: Vec<(Range<usize>, Conceal)>,
+    code: Vec<Range<usize>>,
+    struck: Vec<Range<usize>>,
+    /// Spans whose markup shows as a whole: emphasis pairs, code spans and
+    /// heading lines.
+    elements: Vec<Range<usize>>,
 }
 
 /// Line by line, outside `skip`: block markers, code spans and emphasis.
-/// Returns the replacements, the code spans and the struck ranges.
-#[allow(clippy::type_complexity)]
-fn scan_lines(
-    text: &str,
-    skip: &[Range<usize>],
-) -> (
-    Vec<(Range<usize>, Conceal)>,
-    Vec<Range<usize>>,
-    Vec<Range<usize>>,
-) {
-    let mut out = Vec::new();
-    let mut code_spans = Vec::new();
-    let mut struck = Vec::new();
+fn scan_lines(text: &str, skip: &[Range<usize>]) -> Scan {
+    let mut scan = Scan::default();
+    let Scan {
+        conceals: out,
+        code: code_spans,
+        struck,
+        elements,
+    } = &mut scan;
     let mut callout = None;
     for (line_start, line) in lines(text) {
         let range = line_start..line_start + line.len();
@@ -89,18 +142,26 @@ fn scan_lines(
         {
             continue;
         }
-        let body = block_markers(line, line_start, &mut callout, &mut out);
-        let spans = inline_code(line, line_start, body, &mut out);
+        let before = out.len();
+        let body = block_markers(line, line_start, &mut callout, out);
+        if out[before..].iter().any(|(r, c)| {
+            *c == Conceal::Hide && text[r.clone()].trim_end().bytes().all(|b| b == b'#')
+        }) {
+            elements.push(range.clone());
+        }
+        let spans = inline_code(line, line_start, body, out);
         for (open, close, c) in emphasis(line, line_start, body, &spans) {
             if c == b'~' {
                 struck.push(open.end..close.start);
             }
+            elements.push(open.start..close.end);
             out.push((open, Conceal::Hide));
             out.push((close, Conceal::Hide));
         }
+        elements.extend(spans.iter().cloned());
         code_spans.extend(spans);
     }
-    (out, code_spans, struck)
+    scan
 }
 
 fn is_tick(text: &str, r: &Range<usize>) -> bool {
@@ -367,6 +428,8 @@ pub enum Object {
     Image { target: String, width: Option<u32> },
     /// A formula: `$...$` inline, `$$...$$` (one line or several) displayed.
     Math { tex: String, display: bool },
+    /// A level 1–3 heading's text (markup left out), drawn larger.
+    Heading { level: u8, text: String },
     /// A ```` ```mermaid ```` block's source.
     Diagram { source: String },
     /// An Excalidraw drawing written in this note (its `## Drawing` block):
@@ -424,7 +487,7 @@ fn is_image_path(target: &str) -> bool {
 /// Image embeds and formulas, outside code, front matter and comments.
 pub fn objects(text: &str) -> Vec<Placed> {
     let skip = skipped_blocks(text);
-    let (_, code, _) = scan_lines(text, &skip);
+    let code = scan_lines(text, &skip).code;
     let hidden_by = |r: &Range<usize>| {
         skip.iter()
             .chain(code.iter())
@@ -477,6 +540,7 @@ pub fn objects(text: &str) -> Vec<Placed> {
     out.extend(skip.iter().filter_map(|s| mermaid_block(text, s.clone())));
     out.extend(scene_block(text, &skip));
     out.extend(tables(text, &skip));
+    out.extend(headings(text, &skip));
     let mut block: Option<(usize, Vec<Range<usize>>)> = None;
     for (start, line) in lines(text) {
         let range = start..start + line.len();
@@ -597,6 +661,40 @@ fn scene_block(text: &str, skip: &[Range<usize>]) -> Option<Placed> {
         block: block.clone(),
         alone: true,
     })
+}
+
+/// Level 1–3 headings (ATX, not in quotes or code) as objects over their line.
+fn headings(text: &str, skip: &[Range<usize>]) -> Vec<Placed> {
+    let mut out = Vec::new();
+    for (start, line) in lines(text) {
+        let range = start..start + line.len();
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if !(1..=3).contains(&hashes)
+            || line.as_bytes().get(hashes) != Some(&b' ')
+            || skip
+                .iter()
+                .any(|s| s.start < range.end && range.start < s.end)
+        {
+            continue;
+        }
+        // A closing run of `#` (after a space) is not part of the text.
+        let mut body = line[hashes + 1..].trim();
+        let trailing = body.trim_end_matches('#');
+        if trailing.len() < body.len() && (trailing.is_empty() || trailing.ends_with(' ')) {
+            body = trailing.trim_end();
+        }
+        out.push(Placed {
+            object: Object::Heading {
+                level: hashes as u8,
+                text: cell_text(body),
+            },
+            hidden: Vec::new(),
+            block: range.clone(),
+            alone: true,
+            range,
+        });
+    }
+    out
 }
 
 /// A table row's cells, split on `|` outside code spans, wikilinks and `\|`.
@@ -889,7 +987,10 @@ mod tests {
             }
         );
         let note = "---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n## Drawing\n```json\n{\"elements\":[]}\n```\n";
-        let got = objects(note);
+        let got: Vec<Placed> = objects(note)
+            .into_iter()
+            .filter(|p| !matches!(p.object, Object::Heading { .. }))
+            .collect();
         assert_eq!(got.len(), 1);
         assert_eq!(&note[got[0].range.clone()], "```json");
         assert_eq!(
@@ -897,6 +998,50 @@ mod tests {
             Object::Scene {
                 source: "json\n{\"elements\":[]}".into()
             }
+        );
+    }
+
+    #[test]
+    fn markup_belongs_to_its_element() {
+        let t = "# Head **b**\n- [[Link|shown]] and `code` ==hi==\n";
+        let got: Vec<(&str, &str)> = elements(t)
+            .into_iter()
+            .map(|(r, _, e)| (&t[r], &t[e]))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("# ", "# Head **b**"),
+                ("**", "**b**"),
+                ("**", "**b**"),
+                ("- ", "- "),
+                ("[[", "[[Link|shown]]"),
+                ("Link|", "[[Link|shown]]"),
+                ("]]", "[[Link|shown]]"),
+                ("`", "`code`"),
+                ("`", "`code`"),
+                ("==", "==hi=="),
+                ("==", "==hi=="),
+            ]
+        );
+    }
+
+    #[test]
+    fn headings_are_objects() {
+        let t = "# One ##\n## **Two**\n#### Four\n#nottag\n```\n# code\n```\n";
+        let got: Vec<Object> = objects(t).into_iter().map(|p| p.object).collect();
+        assert_eq!(
+            got,
+            [
+                Object::Heading {
+                    level: 1,
+                    text: "One".into()
+                },
+                Object::Heading {
+                    level: 2,
+                    text: "Two".into()
+                },
+            ]
         );
     }
 
