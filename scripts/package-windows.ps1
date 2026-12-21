@@ -2,7 +2,8 @@
 #
 #   scripts/package-windows.ps1
 #
-# Needs the WiX Toolset v4 or later (`dotnet tool install --global wix`).
+# Needs the WiX Toolset v4 to v6 (`dotnet tool install --global wix --version "6.*"`;
+# v7 requires accepting its Open Source Maintenance Fee EULA).
 # Signing is optional: set SIGN_CERT_THUMBPRINT (a code-signing certificate
 # in the certificate store) and, if you like, SIGN_TIMESTAMP_URL; the
 # executables and the MSI are then signed with signtool.

@@ -34,7 +34,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: dotnet tool install --global wix
+      # WiX 7 needs its Open Source Maintenance Fee EULA accepted; v6 does not.
+      - run: dotnet tool install --global wix --version "6.*"
       - name: Import signing certificate
         if: env.HAS_CERT == 'true'
         env:
