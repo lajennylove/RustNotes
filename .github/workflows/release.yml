@@ -135,6 +135,8 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          # checkout leaves a plain tag; fetch the annotated one for its message.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git tag -l --format='%(contents)' "$TAG" > notes.txt
           python3 scripts/release-manifest.py dist "$TAG" "$GITHUB_REPOSITORY" "$TAG" notes.txt > latest.json
           cat latest.json
