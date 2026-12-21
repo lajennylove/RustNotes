@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RustNotes: a fast, native notes app for your Obsidian vaults</title>
+  <meta name="description" content="RustNotes is a fast, native notes app written in Rust. It opens Obsidian vaults unchanged: Live Preview, graph, canvas, bases, Dataview, math, Mermaid and Excalidraw. Free and open source (MIT).">
+  <meta property="og:title" content="RustNotes">
+  <meta property="og:description" content="A fast, native notes app that opens your Obsidian vaults unchanged.">
+  <meta property="og:image" content="images/live-preview.jpg">
+  <link rel="icon" type="image/png" href="images/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="images/logo.png" alt="">RustNotes</a>
+    <div class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#knowledge">Knowledge tools</a>
+      <a href="#themes">Themes</a>
+      <a href="#more">Everything else</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/lajennylove/RustNotes">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <img class="logo" src="images/logo.png" alt="RustNotes logo">
+    <h1>Your vault, at <span>native speed</span>.</h1>
+    <p class="lead">RustNotes is a fast, native notes app written in Rust. It opens your Obsidian vaults exactly as they are: same Markdown files, same links, same <code>.obsidian</code> settings. You can switch back and forth whenever you like.</p>
+    <div class="actions">
+      <a class="btn primary" href="#download">Download for free</a>
+      <a class="btn" href="https://github.com/lajennylove/RustNotes">View on GitHub</a>
+    </div>
+    <p class="note">Windows · macOS · Linux · MIT licensed</p>
+    <div class="shot"><img src="images/live-preview.jpg" width="1600" height="1066" alt="RustNotes editing a note in Live Preview, with the file list on the left and the outline on the right"></div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <div class="eyebrow">Why RustNotes</div>
+    <h2>Built for big vaults and long days.</h2>
+    <p class="intro">No browser engine, no plugin warm-up. RustNotes is a native app on Zed's GPU-accelerated GPUI framework, and it does the heavy lifting in parallel on every core.</p>
+    <div class="pillars">
+      <div class="pillar"><div class="icon">⚡</div><h3>Fast by design</h3><p>Parallel indexing, a warm-start cache, and search that runs on every core. The window opens straight away while the vault loads in the background.</p></div>
+      <div class="pillar"><div class="icon">🗂️</div><h3>Your files, untouched</h3><p>Plain Markdown on disk. Saves change only the bytes you edited: line endings, frontmatter order and quoting stay as they were.</p></div>
+      <div class="pillar"><div class="icon">🤝</div><h3>Plays well with others</h3><p>Obsidian, git, sync tools and AI agents can edit the same vault. RustNotes checks each file before writing, so nobody's changes are lost.</p></div>
+      <div class="pillar"><div class="icon">🔓</div><h3>Open source</h3><p>MIT licensed, free for everyone. No account and no tracking. It only checks for updates, which you can turn off.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="eyebrow">Writing</div>
+    <h2>Markdown that renders as you type.</h2>
+    <p class="intro">Live Preview shows formatted text, images, formulas and diagrams in place, and reveals the source of whatever your cursor touches. Prefer raw text? Source mode is one command away.</p>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Live Preview and source mode</h3>
+        <p>Headings, links, tags, highlights, strikethrough, task boxes and callouts render as you type. Click a checkbox to tick it.</p>
+        <ul>
+          <li>A formatting toolbar, slash commands and Obsidian's hotkeys</li>
+          <li>Paste or drop images and files: they become attachments where <code>app.json</code> says</li>
+          <li>Autosave, plus local file recovery snapshots</li>
+          <li>Hover a link to preview the note or section behind it</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/theme-rustnotes-dark.jpg" loading="lazy" alt="Live Preview with callouts, tasks and a formula"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Math, Mermaid and tables, without a browser</h3>
+        <p>LaTeX formulas are typeset with Typst, and Mermaid diagrams are laid out in pure Rust. Both render as crisp SVG, in the editor and the reading view.</p>
+        <ul>
+          <li>Inline <code>$…$</code> and display <code>$$…$$</code> math</li>
+          <li>Mermaid flowcharts, sequence diagrams and more, in your theme's colours</li>
+          <li>Tables drawn as a grid, with column alignment</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/diagrams.jpg" loading="lazy" alt="A Mermaid flowchart, a table and a formula rendered in the editor"></div>
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>A clean reading view</h3>
+        <p>One keystroke (<code>Ctrl+E</code>) switches a tab to reading mode, with properties, callouts, embedded notes and the note's backlinks beside it.</p>
+        <ul>
+          <li>An editable properties panel with Obsidian's property types</li>
+          <li>Coloured callouts for every Obsidian callout type</li>
+          <li>Note embeds, and links that scroll to their heading or block</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/reading-view.jpg" loading="lazy" alt="The reading view with properties, callouts and the backlinks pane"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Images, drawings and media</h3>
+        <p>Embeds work as they do in Obsidian: images with sizes, Excalidraw drawings, PDFs with page previews, and audio that plays inline.</p>
+        <ul>
+          <li>Excalidraw drawings rendered from <code>.excalidraw.md</code> files</li>
+          <li>PDF pages, including <code>#page=N</code> links</li>
+          <li>MP3, WAV, FLAC and OGG audio with a seek bar; video opens in your system player</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/gallery.jpg" loading="lazy" alt="An embedded image and an Excalidraw drawing"></div>
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Splits, stacked tabs and a calendar</h3>
+        <p>Open notes side by side, stack a pane's tabs like Obsidian's sliding panes, and jump through your daily notes from the calendar.</p>
+        <ul>
+          <li>Several windows, one per vault, with a vault manager</li>
+          <li>Each window's layout is remembered, outside the vault</li>
+          <li>Daily notes, templates and the unique note creator</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/split.jpg" loading="lazy" alt="Two panes side by side with the calendar pane"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Stacked tabs</h3>
+        <p>Follow a chain of links without losing your place. Each note gets its own column, and the ones you've scrolled past fold into a spine.</p>
+      </div>
+      <div class="shot"><img src="images/stacked.jpg" loading="lazy" alt="Stacked tabs with folded note spines"></div>
+    </div>
+  </div>
+</section>
+
+<section id="knowledge">
+  <div class="wrap">
+    <div class="eyebrow">Thinking</div>
+    <h2>The knowledge tools you already use.</h2>
+    <p class="intro">RustNotes reads the same files as Obsidian's core plugins and the most popular community plugins, and builds those features in natively.</p>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Graph view</h3>
+        <p>A force-directed graph of the whole vault, or a local graph around the current note. Your filters and colour groups come from <code>graph.json</code>.</p>
+        <ul>
+          <li>Hover to highlight neighbours, click to open, drag to arrange</li>
+          <li>Tags, attachments, orphans and unresolved links as toggles</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/graph.jpg" loading="lazy" alt="The graph view of the demo vault"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Canvas</h3>
+        <p>Open and edit JSON Canvas boards: text cards, note cards, groups and labelled edges. Changes are saved as small, exact edits, so Obsidian keeps its own layout.</p>
+      </div>
+      <div class="shot"><img src="images/canvas.jpg" loading="lazy" alt="A canvas with text cards, note cards, a group and edges"></div>
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Bases</h3>
+        <p>Obsidian's <code>.base</code> files open as fast tables, lists and cards, with filters, formulas, sorting, groups and summaries. You can also embed a base in any note.</p>
+      </div>
+      <div class="shot"><img src="images/bases.jpg" loading="lazy" alt="A base showing projects in a table"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Dataview and Tasks queries</h3>
+        <p>Dataview's query language (<code>TABLE</code>, <code>LIST</code>, <code>TASK</code>, <code>CALENDAR</code>, inline <code>=</code> expressions) and the Tasks plugin's queries run natively. Tick a task in the results, and it is ticked in its own note.</p>
+      </div>
+      <div class="shot"><img src="images/queries.jpg" loading="lazy" alt="A Dataview table and a Tasks query in the reading view"></div>
+    </div>
+  </div>
+</section>
+
+<section id="themes">
+  <div class="wrap">
+    <div class="eyebrow">Themes</div>
+    <h2>Six themes built in, plus yours.</h2>
+    <p class="intro">RustNotes starts in Catppuccin Macchiato, the theme closest to Obsidian's look. Our own RustNotes Dark and Light themes use quiet grays and rust orange. The Obsidian themes installed in your vault are imported too, along with their colours.</p>
+    <div class="themes">
+      <div class="theme-list" role="group" aria-label="Themes">
+        <button data-shot="theme-macchiato" aria-pressed="true">Catppuccin Macchiato <span class="badge">Default</span><span class="swatch"><i style="background:#24273a"></i><i style="background:#c6a0f6"></i></span></button>
+        <button data-shot="theme-mocha" aria-pressed="false">Catppuccin Mocha<span class="swatch"><i style="background:#1e1e2e"></i><i style="background:#cba6f7"></i></span></button>
+        <button data-shot="theme-frappe" aria-pressed="false">Catppuccin Frappé<span class="swatch"><i style="background:#303446"></i><i style="background:#ca9ee6"></i></span></button>
+        <button data-shot="theme-latte" aria-pressed="false">Catppuccin Latte<span class="swatch"><i style="background:#eff1f5"></i><i style="background:#8839ef"></i></span></button>
+        <button data-shot="theme-rustnotes-dark" aria-pressed="false">RustNotes Dark<span class="swatch"><i style="background:#1e1e1e"></i><i style="background:#de6a3a"></i></span></button>
+        <button data-shot="theme-rustnotes-light" aria-pressed="false">RustNotes Light<span class="swatch"><i style="background:#f5f5f5"></i><i style="background:#b7410e"></i></span></button>
+      </div>
+      <div>
+        <div class="shot"><img id="theme-shot" src="images/theme-macchiato.jpg" loading="lazy" alt="RustNotes in the Catppuccin Macchiato theme"></div>
+        <p class="theme-caption">You can also follow the system's light or dark mode. Choose a theme under ☰ ▸ Preferences ▸ Theme, or run "Change theme" from the command palette.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="more">
+  <div class="wrap">
+    <div class="eyebrow">And more</div>
+    <h2>Everything else in the box.</h2>
+    <p class="intro">The rest of what makes a vault work, built in.</p>
+    <div class="grid">
+      <div class="card"><h3>🔎 Search</h3><p>Obsidian's search syntax: <code>tag:</code>, <code>path:</code>, <code>line:</code>, <code>section:</code>, <code>task:</code>, <code>[property:value]</code> and regular expressions, run in parallel.</p></div>
+      <div class="card"><h3>🔗 Links that follow</h3><p>Rename or move a note or folder, and every link to it is updated. Backlinks, unlinked mentions and outgoing links sit in the sidebar.</p></div>
+      <div class="card"><h3>⌨️ Quick switcher and palette</h3><p>Fuzzy-find any note, run any command, and set your own hotkeys. They're saved in Obsidian's own <code>hotkeys.json</code>.</p></div>
+      <div class="card"><h3>🏷️ Tags, outline, bookmarks</h3><p>A nested tag tree, an outline of the current note, and bookmarks shared with Obsidian.</p></div>
+      <div class="card"><h3>🤖 Built-in MCP server</h3><p>AI assistants can read, search and edit your vault through the same twelve tools as obsidian-mcp, plus Dataview, Bases and backlink queries. Every change goes into a journal and can be undone.</p></div>
+      <div class="card"><h3>🧩 WebAssembly plugins</h3><p>Sandboxed plugins with limits on time and memory. They never touch your files directly; the app applies the changes they ask for.</p></div>
+      <div class="card"><h3>🧾 Templates</h3><p>Core templates plus a Templater-lite: <code>tp.date</code>, <code>tp.file</code>, <code>tp.frontmatter</code>, and the whitespace control you're used to.</p></div>
+      <div class="card"><h3>🛟 File recovery</h3><p>Local snapshots of every note, kept for 7 days outside the vault. Restore one as a single undo step.</p></div>
+      <div class="card"><h3>🌐 Network shares</h3><p>Vaults on SMB shares and mapped drives work too: listing runs in parallel, and changes are picked up even where file watching isn't reliable.</p></div>
+      <div class="card"><h3>🖥️ Command line</h3><p>The <code>rustnotes</code> CLI indexes, searches, serves MCP over stdio or HTTP, and lists or restores journaled changes.</p></div>
+      <div class="card"><h3>🔄 Auto-update</h3><p>RustNotes checks for new versions once a day. Updates are signed and checked before they install, and you can turn checks off.</p></div>
+      <div class="card"><h3>🐞 Crash reports you control</h3><p>If the app crashes, it asks before sending anything. You review the report as a GitHub issue first; your home and vault folder paths are left out.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="download">
+  <div class="wrap">
+    <div class="eyebrow">Download</div>
+    <h2>Get RustNotes.</h2>
+    <p class="intro">Free and open source. Installers for every platform are on the <a href="https://github.com/lajennylove/RustNotes/releases/latest">latest release</a>, and RustNotes keeps itself up to date after that.</p>
+    <div class="downloads">
+      <div class="download"><h3>Windows</h3><p>An MSI installer for Windows 10 and 11 (64-bit).</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .msi</a></div>
+      <div class="download"><h3>macOS</h3><p>A disk image for Apple silicon. Drag RustNotes to Applications.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .dmg</a></div>
+      <div class="download"><h3>Linux</h3><p>An AppImage that runs anywhere, or a <code>.deb</code> for Debian and Ubuntu.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download for Linux</a></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="images/logo.png" alt="">RustNotes</a>
+    <span>MIT licensed · Made with Rust and GPUI</span>
+    <span class="spacer"></span>
+    <a href="https://github.com/lajennylove/RustNotes">GitHub</a>
+    <a href="https://github.com/lajennylove/RustNotes/issues">Issues</a>
+    <a href="https://github.com/lajennylove/RustNotes/releases">Releases</a>
+  </div>
+  <div class="wrap" style="margin-top:12px; font-size:13px;">
+    RustNotes is an independent project, not affiliated with or endorsed by Obsidian.
+  </div>
+</footer>
+
+<script>
+  // Theme picker: swaps the screenshot.
+  const shot = document.getElementById("theme-shot");
+  document.querySelectorAll(".theme-list button").forEach((b) => {
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".theme-list button").forEach((o) => o.setAttribute("aria-pressed", "false"));
+      b.setAttribute("aria-pressed", "true");
+      shot.src = "images/" + b.dataset.shot + ".jpg";
+      shot.alt = "RustNotes in the " + b.firstChild.textContent.trim() + " theme";
+    });
+  });
+</script>
+</body>
+</html>

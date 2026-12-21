@@ -4,3 +4,7 @@
 Thumbs.db
 # Fixture vaults keep their .obsidian folders; never commit real user vaults.
 /scratch-vaults
+
+# PowerShell transcript logs written into the working folder
+PowerShell_transcript*.txt
+.playwright-mcp/

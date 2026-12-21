@@ -296,6 +296,10 @@ fn render_diagram(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::A
     let Ok(Some((image, w, ih))) = drawn(kind, source, generation, cx) else {
         return div().w(px(0.)).h(h).into_any_element();
     };
+    // Narrower than planned when the editor is: the rows reserved below
+    // were sized for `width`, so a shrunk diagram leaves a gap rather than
+    // running past the editor's edge.
+    let width = width.min(f32::from(token.available_width()) - 8.0).max(1.0);
     let (w, ih) = (width, ih * width / w);
     let (left, top) = match kind {
         "f" => (0.0, 2.0),
