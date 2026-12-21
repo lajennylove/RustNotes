@@ -10,16 +10,24 @@
 //! downward over spacer rows the editor reserves below it (and over the
 //! hidden lines of a `$$` block). A formula shows its source until it is
 //! typeset; the editor looks again when one finishes (`math::finished`).
+//! ```` ```mermaid ```` blocks are drawn the same way (`mermaid::finished`).
+//!
+//! Callouts keep their text editable: the `> [!kind]` becomes the kind's
+//! symbol (and name, without a title), the other lines' `> ` coloured bars,
+//! and every row of the callout gets a tinted band (a line decoration).
 
-use super::{Shell, math};
+use super::{Shell, math, mermaid};
 use app_core::livepreview::{self, Conceal, Object, Placed};
 use gpui::{
     App, Context, Entity, EntityInputHandler as _, IntoElement, ParentElement, Styled, Window, div,
-    img, px,
+    img, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent};
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{EditorState, Spacer, SpacerProvider};
+use gpui_component::input::{
+    EditorState, LineDecoration, LineDecorationCollection, LineDecorationProvider, Spacer,
+    SpacerProvider,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -31,6 +39,9 @@ const LIMIT: usize = 256 * 1024;
 
 /// Widest an image is drawn, in pixels.
 const MAX_IMAGE_WIDTH: f32 = 640.0;
+
+/// Widest a diagram is drawn, in pixels (scaled down to fit).
+const MAX_DIAGRAM_WIDTH: f32 = 720.0;
 
 /// Separates the fields of an object token's id.
 const SEP: char = '\u{1}';
@@ -49,6 +60,45 @@ pub(super) struct Live {
     sizes: HashMap<PathBuf, Option<(f32, f32)>>,
     /// The rows reserved below lines, read by the editor.
     spacers: Rc<RefCell<Vec<Spacer>>>,
+    /// Callout rows and their kinds, read by the editor for tinted bands.
+    bands: Rc<RefCell<Vec<(usize, &'static str)>>>,
+    _bands: Option<LineDecorationCollection>,
+}
+
+struct Bands(Rc<RefCell<Vec<(usize, &'static str)>>>);
+
+impl LineDecorationProvider for Bands {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let bands = self.0.borrow();
+        let from = bands.partition_point(|(r, _)| *r < rows.start);
+        bands[from..]
+            .iter()
+            .take_while(|(r, _)| *r < rows.end)
+            .map(|&(r, kind)| {
+                LineDecoration::new(r)
+                    .with_background(super::theme::callout_color(kind, cx).opacity(0.1))
+            })
+            .collect()
+    }
+}
+
+/// A symbol per callout type.
+fn callout_symbol(kind: &str) -> &'static str {
+    match kind {
+        "abstract" => "≡",
+        "info" => "ℹ",
+        "todo" => "☑",
+        "tip" => "✦",
+        "success" => "✓",
+        "question" => "?",
+        "warning" => "⚠",
+        "failure" => "✗",
+        "danger" => "ϟ",
+        "bug" => "✱",
+        "example" => "☰",
+        "quote" => "❝",
+        _ => "✎",
+    }
 }
 
 struct Spacers(Rc<RefCell<Vec<Spacer>>>);
@@ -71,6 +121,16 @@ fn token_id(c: Conceal) -> &'static str {
         Conceal::Task { checked: false } => "task",
         Conceal::Task { checked: true } => "done",
         Conceal::Quote => "quote",
+        Conceal::Callout { .. } | Conceal::CalloutBar { .. } => "",
+    }
+}
+
+/// A token's id: the kind's name rides along for callouts.
+fn conceal_id(c: Conceal) -> String {
+    match c {
+        Conceal::Callout { kind, titled } => format!("callout{SEP}{kind}{SEP}{}", u8::from(titled)),
+        Conceal::CalloutBar { kind } => format!("bar{SEP}{kind}"),
+        other => token_id(other).to_string(),
     }
 }
 
@@ -122,6 +182,41 @@ fn render_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> gpu
             .flex()
             .child(div().w(px(3.)).h_full().bg(theme.border))
             .into_any_element(),
+        id if id.starts_with("callout") => {
+            let mut f = id.split(SEP).skip(1);
+            let kind = f.next().unwrap_or("note");
+            let titled = f.next() == Some("1");
+            let color = super::theme::callout_color(kind, cx);
+            let mut name = kind.to_string();
+            name[..1].make_ascii_uppercase();
+            div()
+                .h(h)
+                .flex()
+                .items_center()
+                .gap_1()
+                .pr_1()
+                .text_color(color)
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(div().w(px(3.)).h_full().bg(color).mr_2())
+                .child(callout_symbol(kind))
+                .when(!titled, |d| d.child(name))
+                .into_any_element()
+        }
+        id if id.starts_with("bar") => {
+            let kind = id.split(SEP).nth(1).unwrap_or("note");
+            div()
+                .h(h)
+                .w(px(14.))
+                .flex()
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h_full()
+                        .bg(super::theme::callout_color(kind, cx)),
+                )
+                .into_any_element()
+        }
+        id if id.starts_with("diagram") => render_diagram(id, token, cx),
         id if id.starts_with("image") => render_image(id, h),
         id if id.starts_with("math") => render_math(id, token, cx),
         _ => div().w(px(0.)).h(h).into_any_element(),
@@ -151,6 +246,32 @@ fn render_image(id: &str, h: gpui::Pixels) -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// `diagram SEP width SEP source`: the diagram centred from the row's top.
+fn render_diagram(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
+    let h = token.line_height();
+    let mut f = id.splitn(3, SEP).skip(1);
+    let width: f32 = f.next().and_then(|w| w.parse().ok()).unwrap_or(0.0);
+    let source = f.next().unwrap_or_default();
+    let Ok(Some((image, w, ih))) = mermaid::for_editor(source, cx) else {
+        return div().w(px(0.)).h(h).into_any_element();
+    };
+    let (w, ih) = (width, ih * width / w);
+    let left = ((f32::from(token.available_width()) - w) / 2.0).max(0.0);
+    div()
+        .w(px(1.))
+        .h(h)
+        .relative()
+        .child(
+            img(image)
+                .absolute()
+                .top(px(4.))
+                .left(px(left))
+                .w(px(w))
+                .h(px(ih)),
+        )
+        .into_any_element()
+}
+
 /// `math SEP display SEP alone SEP tex`: a formula alone on its lines is
 /// drawn centred from the row's top down; one in text sits in the line.
 fn render_math(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyElement {
@@ -159,7 +280,7 @@ fn render_math(id: &str, token: &InlineTokenContext, cx: &mut App) -> gpui::AnyE
     let display = f.next() == Some("1");
     let alone = f.next() == Some("1");
     let tex = f.next().unwrap_or_default();
-    let Some((image, w, ih)) = math::for_editor(tex, display, cx) else {
+    let Ok(Some((image, w, ih))) = math::for_editor(tex, display, cx) else {
         return div().w(px(0.)).h(h).into_any_element();
     };
     if display && alone {
@@ -193,7 +314,7 @@ impl Shell {
     pub(super) fn install_live(
         &self,
         editor: &Entity<EditorState>,
-        live: &Live,
+        live: &mut Live,
         cx: &mut Context<Self>,
     ) {
         let shell = cx.entity().downgrade();
@@ -216,10 +337,13 @@ impl Shell {
             },
         );
         let spacers = Rc::new(Spacers(live.spacers.clone()));
-        editor.update(cx, |e, cx| {
+        let bands = Rc::new(Bands(live.bands.clone()));
+        let collection = editor.update(cx, |e, cx| {
             e.set_app_token_presentation(Rc::new(render_token), Some(click));
             e.set_spacer_provider(Some(spacers), cx);
+            e.create_line_decorations_collection(bands, cx)
         });
+        live._bands = Some(collection);
     }
 
     /// Editors still waiting for a formula look again (after one finished).
@@ -280,7 +404,11 @@ impl Shell {
                 lines = lines.start.min(p.block.start)..lines.end.max(p.block.end);
             }
         }
-        let key = (enabled, lines.clone(), math::finished());
+        let key = (
+            enabled,
+            lines.clone(),
+            math::finished() + mermaid::finished(),
+        );
         if live.applied.as_ref() == Some(&key) {
             return;
         }
@@ -320,9 +448,14 @@ impl Shell {
                         (id, h + 4.0, !p.alone)
                     }
                     Object::Math { tex, display } => {
-                        let Some((_, _, h)) = math::for_editor(tex, *display, cx) else {
-                            waiting = true;
-                            continue;
+                        let h = match math::for_editor(tex, *display, cx) {
+                            Ok(Some((_, _, h))) => h,
+                            Ok(None) => {
+                                waiting = true;
+                                continue;
+                            }
+                            // Shown as source.
+                            Err(()) => continue,
                         };
                         let alone = *display && p.alone;
                         let id = format!(
@@ -332,6 +465,20 @@ impl Shell {
                         );
                         // In a line, a formula takes no extra rows.
                         (id, if alone { h + 4.0 } else { 0.0 }, false)
+                    }
+                    Object::Diagram { source } => {
+                        let (w, h) = match mermaid::for_editor(source, cx) {
+                            Ok(Some((_, w, h))) if w > 0.0 => (w, h),
+                            Ok(None) => {
+                                waiting = true;
+                                continue;
+                            }
+                            // Shown as source (with Mermaid's highlighting).
+                            _ => continue,
+                        };
+                        let shown = w.min(MAX_DIAGRAM_WIDTH);
+                        let id = format!("diagram{SEP}{shown}{SEP}{source}");
+                        (id, h * shown / w + 8.0, false)
                     }
                 };
                 let needed = (height / line_height).ceil() as usize;
@@ -351,9 +498,26 @@ impl Shell {
                 // Tokens on the lines being edited would hide what is typed.
                 let covered = taken.iter().any(|t| t.start < r.end && r.start < t.end);
                 if !touched(r) && !covered {
-                    tokens.push((r.clone(), token_id(*c).to_string()));
+                    tokens.push((r.clone(), conceal_id(*c)));
                 }
             }
+        }
+        let bands: Vec<(usize, &'static str)> = if enabled {
+            live.conceals
+                .iter()
+                .filter_map(|(r, c)| match c {
+                    Conceal::Callout { kind, .. } | Conceal::CalloutBar { kind } => {
+                        Some((line_no(r.start), *kind))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if *live.bands.borrow() != bands {
+            *live.bands.borrow_mut() = bands;
+            editor.update(cx, |_, cx| cx.notify());
         }
         tokens.sort_by_key(|(r, _)| r.start);
         let mut content = InputContent::new(live.source.clone());

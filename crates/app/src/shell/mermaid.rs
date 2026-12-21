@@ -13,6 +13,7 @@ use gpui_component::text::{
     MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone)]
@@ -30,13 +31,31 @@ type Key = (bool, String, diagram::Look);
 
 static DIAGRAMS: LazyLock<Mutex<HashMap<Key, Diagram>>> = LazyLock::new(Default::default);
 
-fn diagram(
-    excalidraw: bool,
-    source: &str,
-    look: diagram::Look,
-    window: &mut Window,
-    cx: &mut App,
-) -> Diagram {
+/// Counts finished diagrams, so views waiting for one know to look again.
+static FINISHED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn finished() -> u64 {
+    FINISHED.load(Ordering::Relaxed)
+}
+
+/// A Mermaid diagram for the editor in the theme's look: `Ok(Some((image,
+/// width, height)))` once drawn, `Ok(None)` while it is being drawn (and
+/// asked for), `Err(())` if it cannot be drawn.
+#[allow(clippy::type_complexity)]
+pub(super) fn for_editor(source: &str, cx: &mut App) -> Result<Option<(Arc<Image>, f32, f32)>, ()> {
+    let look = super::theme::diagram_look(cx);
+    match diagram(false, source, look, cx) {
+        Diagram::Ready {
+            image,
+            width,
+            height,
+        } => Ok(Some((image, width, height))),
+        Diagram::Pending => Ok(None),
+        Diagram::Failed(_) => Err(()),
+    }
+}
+
+fn diagram(excalidraw: bool, source: &str, look: diagram::Look, cx: &mut App) -> Diagram {
     let key = (excalidraw, source.to_string(), look.clone());
     {
         let mut diagrams = DIAGRAMS.lock().unwrap();
@@ -71,13 +90,13 @@ fn diagram(
             Err(e) => Diagram::Failed(e),
         }
     });
-    window
-        .spawn(cx, async move |cx| {
-            let done = task.await;
-            DIAGRAMS.lock().unwrap().insert(key, done);
-            cx.update(|window, _| window.refresh()).ok();
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let done = task.await;
+        DIAGRAMS.lock().unwrap().insert(key, done);
+        FINISHED.fetch_add(1, Ordering::Relaxed);
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
     Diagram::Pending
 }
 
@@ -112,10 +131,10 @@ impl MarkdownPlugin for Mermaid {
         Some(MarkdownNode::new("mermaid", (excalidraw, code.value.clone())).text(text))
     }
 
-    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (excalidraw, source) = node.data::<(bool, String)>().cloned().unwrap_or_default();
         let look = super::theme::diagram_look(cx);
-        let state = diagram(excalidraw, &source, look, window, cx);
+        let state = diagram(excalidraw, &source, look, cx);
         let theme = cx.theme();
         let row = div().w_full().flex().justify_center().py_2();
         match state {

@@ -499,8 +499,8 @@ impl Shell {
             },
         );
         // Live Preview follows every change of text or cursor.
-        let live = live_preview::Live::default();
-        self.install_live(&editor, &live, cx);
+        let mut live = live_preview::Live::default();
+        self.install_live(&editor, &mut live, cx);
         let live_observer = cx.observe(&editor, |this: &mut Self, editor, cx| {
             this.update_live(&editor, cx);
         });

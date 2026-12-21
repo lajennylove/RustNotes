@@ -22,6 +22,12 @@ pub enum Conceal {
     Task { checked: bool },
     /// A quote marker (`> `) shown as a bar.
     Quote,
+    /// A callout's `> [!kind]` (with its `+`/`-` fold mark), shown as the
+    /// kind's icon, and its name when the callout has no title. `kind` is
+    /// the styled type ([`crate::reading::callout_kind`]).
+    Callout { kind: &'static str, titled: bool },
+    /// The `> ` of a callout's other lines, a bar in the kind's colour.
+    CalloutBar { kind: &'static str },
 }
 
 /// The replacements for `text`, sorted, not overlapping, never across a line
@@ -74,6 +80,7 @@ fn scan_lines(
     let mut out = Vec::new();
     let mut code_spans = Vec::new();
     let mut struck = Vec::new();
+    let mut callout = None;
     for (line_start, line) in lines(text) {
         let range = line_start..line_start + line.len();
         if skip
@@ -82,7 +89,7 @@ fn scan_lines(
         {
             continue;
         }
-        let body = block_markers(line, line_start, &mut out);
+        let body = block_markers(line, line_start, &mut callout, &mut out);
         let spans = inline_code(line, line_start, body, &mut out);
         for (open, close, c) in emphasis(line, line_start, body, &spans) {
             if c == b'~' {
@@ -163,12 +170,35 @@ fn skipped_blocks(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// A callout header after its `> `: the styled kind and where the title
+/// starts (after `]`, the fold mark and spaces).
+fn callout_header(rest: &str) -> Option<(&'static str, usize)> {
+    let inner = rest.strip_prefix("[!")?;
+    let close = inner.find(']')?;
+    let name = &inner[..close];
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut end = 2 + close + 1;
+    if matches!(rest.as_bytes().get(end), Some(b'+' | b'-')) {
+        end += 1;
+    }
+    end += rest[end..].bytes().take_while(|&b| b == b' ').count();
+    Some((crate::reading::callout_kind(name), end))
+}
+
 /// Quote, heading and list markers at the start of a line. Returns where the
-/// line's text starts after them.
-fn block_markers(line: &str, at: usize, out: &mut Vec<(Range<usize>, Conceal)>) -> usize {
+/// line's text starts after them. `callout` is the kind of the callout the
+/// previous line belonged to, kept up to date.
+fn block_markers(
+    line: &str,
+    at: usize,
+    callout: &mut Option<&'static str>,
+    out: &mut Vec<(Range<usize>, Conceal)>,
+) -> usize {
     let bytes = line.as_bytes();
     let mut i = 0;
-    // `> ` quote markers, possibly nested. Callout headers stay as written.
+    // `> ` quote markers, possibly nested; callouts as their own kinds.
     loop {
         let spaces = bytes[i..].iter().take_while(|&&b| b == b' ').count();
         if spaces <= 3 && bytes.get(i + spaces) == Some(&b'>') {
@@ -176,14 +206,29 @@ fn block_markers(line: &str, at: usize, out: &mut Vec<(Range<usize>, Conceal)>) 
             if bytes.get(end) == Some(&b' ') {
                 end += 1;
             }
-            if line[end..].trim_start().starts_with("[!") {
-                return line.len();
+            let outer = i == 0;
+            if let Some((kind, title)) = callout_header(&line[end..]) {
+                if !outer {
+                    // A nested callout header stays as written.
+                    return line.len();
+                }
+                let titled = end + title < line.len();
+                out.push((at..at + end + title, Conceal::Callout { kind, titled }));
+                *callout = Some(kind);
+                return end + title;
             }
-            out.push((at + i..at + end, Conceal::Quote));
+            let conceal = match *callout {
+                Some(kind) if outer => Conceal::CalloutBar { kind },
+                _ => Conceal::Quote,
+            };
+            out.push((at + i..at + end, conceal));
             i = end;
         } else {
             break;
         }
+    }
+    if i == 0 {
+        *callout = None;
     }
     let rest = &line[i..];
     // ATX headings: `# ` .. `###### `.
@@ -322,6 +367,8 @@ pub enum Object {
     Image { target: String, width: Option<u32> },
     /// A formula: `$...$` inline, `$$...$$` (one line or several) displayed.
     Math { tex: String, display: bool },
+    /// A ```` ```mermaid ```` block's source.
+    Diagram { source: String },
 }
 
 /// An object found in the source.
@@ -397,6 +444,7 @@ pub fn objects(text: &str) -> Vec<Placed> {
             range: r,
         });
     }
+    out.extend(skip.iter().filter_map(|s| mermaid_block(text, s.clone())));
     let mut block: Option<(usize, Vec<Range<usize>>)> = None;
     for (start, line) in lines(text) {
         let range = start..start + line.len();
@@ -448,6 +496,44 @@ pub fn objects(text: &str) -> Vec<Placed> {
     }
     out.sort_by_key(|p| p.range.start);
     out
+}
+
+/// A closed ```` ```mermaid ```` fence (not in a quote) as an object drawn
+/// over its first line, its other lines hidden.
+fn mermaid_block(text: &str, block: Range<usize>) -> Option<Placed> {
+    let mut rows = lines(&text[block.clone()]).map(|(s, l)| (block.start + s, l));
+    let (first_at, first) = rows.next()?;
+    let open = first.trim_start_matches(' ');
+    if first.len() - open.len() > 3 {
+        return None;
+    }
+    let c = open.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = open.chars().take_while(|&x| x == c).count();
+    if n < 3 || !open[n..].trim().eq_ignore_ascii_case("mermaid") {
+        return None;
+    }
+    let rest: Vec<(usize, &str)> = rows.collect();
+    let (_, last) = rest.last()?;
+    let close = last.trim();
+    if close.chars().take_while(|&x| x == c).count() < n || !close.trim_matches(c).is_empty() {
+        return None;
+    }
+    let source = rest[..rest.len() - 1]
+        .iter()
+        .map(|(_, l)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(Placed {
+        range: first_at..first_at + first.len(),
+        object: Object::Diagram { source },
+        hidden: rest
+            .iter()
+            .filter(|(_, l)| !l.is_empty())
+            .map(|(s, l)| *s..*s + l.len())
+            .collect(),
+        block,
+        alone: true,
+    })
 }
 
 /// `$...$` and `$$...$$` within one line. Like Obsidian, single-dollar math
@@ -547,7 +633,7 @@ mod tests {
 
     #[test]
     fn leaves_code_front_matter_and_odd_markers_alone() {
-        let text = "---\ntags: [a]\n---\n```\n# not **a** heading\n```\nsnake_case_name 2 * 3 * 4 **open\n> [!note] Title\n`= this.x`\n";
+        let text = "---\ntags: [a]\n---\n```\n# not **a** heading\n```\nsnake_case_name 2 * 3 * 4 **open\n`= this.x`\n";
         assert!(show(text).is_empty(), "{:?}", show(text));
     }
 
@@ -556,6 +642,53 @@ mod tests {
         let t = "a ~~gone~~ b ~~x~ `~~c~~`\n```\n~~no~~\n```\n";
         let got: Vec<&str> = struck(t).into_iter().map(|r| &t[r]).collect();
         assert_eq!(got, ["gone"]);
+    }
+
+    #[test]
+    fn callouts_show_their_kind_and_bars() {
+        let t = "> [!TIP]+ Title\n> body\n\n> [!faq]\n> > inner\nafter\n> quote\n";
+        let got: Vec<(&str, Conceal)> = conceals(t).into_iter().map(|(r, c)| (&t[r], c)).collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "> [!TIP]+ ",
+                    Conceal::Callout {
+                        kind: "tip",
+                        titled: true
+                    }
+                ),
+                ("> ", Conceal::CalloutBar { kind: "tip" }),
+                (
+                    "> [!faq]",
+                    Conceal::Callout {
+                        kind: "question",
+                        titled: false
+                    }
+                ),
+                ("> ", Conceal::CalloutBar { kind: "question" }),
+                ("> ", Conceal::Quote),
+                ("> ", Conceal::Quote),
+            ]
+        );
+    }
+
+    #[test]
+    fn mermaid_blocks_are_objects() {
+        let t = "a\n```mermaid\ngraph TD\n\nA-->B\n```\n```\nplain\n```\n```mermaid\nopen\n";
+        let got = objects(t);
+        assert_eq!(got.len(), 1);
+        let p = &got[0];
+        assert_eq!(&t[p.range.clone()], "```mermaid");
+        assert_eq!(
+            p.object,
+            Object::Diagram {
+                source: "graph TD\n\nA-->B".into()
+            }
+        );
+        let hidden: Vec<&str> = p.hidden.iter().map(|r| &t[r.clone()]).collect();
+        assert_eq!(hidden, ["graph TD", "A-->B", "```"]);
+        assert_eq!(&t[p.block.clone()], "```mermaid\ngraph TD\n\nA-->B\n```");
     }
 
     #[test]

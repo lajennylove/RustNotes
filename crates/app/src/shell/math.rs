@@ -85,8 +85,14 @@ fn formula(tex: &str, display: bool, size: f32, color: u32, cx: &mut App) -> For
 }
 
 /// A formula for the editor, at its font size and in the text colour:
-/// `(image, width, height)` once typeset; asks for it otherwise.
-pub(super) fn for_editor(tex: &str, display: bool, cx: &mut App) -> Option<(Arc<Image>, f32, f32)> {
+/// `Ok(Some((image, width, height)))` once typeset, `Ok(None)` while it is
+/// being typeset (and asked for), `Err(())` if it cannot be.
+#[allow(clippy::type_complexity)]
+pub(super) fn for_editor(
+    tex: &str,
+    display: bool,
+    cx: &mut App,
+) -> Result<Option<(Arc<Image>, f32, f32)>, ()> {
     let size = f32::from(cx.theme().mono_font_size) * if display { DISPLAY_SCALE } else { 1.0 };
     match formula(tex, display, size, text_color(cx), cx) {
         Formula::Ready {
@@ -94,8 +100,9 @@ pub(super) fn for_editor(tex: &str, display: bool, cx: &mut App) -> Option<(Arc<
             width,
             height,
             ..
-        } => Some((image, width, height)),
-        Formula::Pending | Formula::Failed => None,
+        } => Ok(Some((image, width, height))),
+        Formula::Pending => Ok(None),
+        Formula::Failed => Err(()),
     }
 }
 
