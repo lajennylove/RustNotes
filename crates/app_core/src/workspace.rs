@@ -42,11 +42,26 @@ impl Tab {
 pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// Obsidian's stacked tabs: every tab is shown, side by side, and the
+    /// ones scrolled past fold into their title spines.
+    pub stacked: bool,
 }
 
 impl Pane {
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
+    }
+
+    /// Indexes of the tabs on screen: all of them when stacked, else the
+    /// active one.
+    pub fn shown(&self) -> Vec<usize> {
+        if self.stacked {
+            (0..self.tabs.len()).collect()
+        } else if self.active < self.tabs.len() {
+            vec![self.active]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -62,6 +77,7 @@ impl Default for Workspace {
             panes: vec![Pane {
                 tabs: vec![Tab::default()],
                 active: 0,
+                stacked: false,
             }],
             active_pane: 0,
         }
@@ -232,6 +248,7 @@ impl Workspace {
             "active_pane": self.active_pane,
             "panes": self.panes.iter().map(|p| serde_json::json!({
                 "active": p.active,
+                "stacked": p.stacked,
                 "tabs": p.tabs.iter().map(|t| serde_json::json!({
                     "path": t.path, "pinned": t.pinned, "reading": t.reading,
                     "graph": t.graph,
@@ -272,7 +289,12 @@ impl Workspace {
                 continue;
             }
             active = active.min(tabs.len() - 1);
-            panes.push(Pane { tabs, active });
+            let stacked = p["stacked"].as_bool().unwrap_or(false);
+            panes.push(Pane {
+                tabs,
+                active,
+                stacked,
+            });
         }
         if panes.is_empty() {
             return Workspace::default();
@@ -312,6 +334,21 @@ impl Workspace {
         }
     }
 
+    /// Every tab shown (pane index, tab index), stacked panes included.
+    pub fn shown_tabs(&self) -> Vec<(usize, usize)> {
+        self.panes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.shown().into_iter().map(move |t| (i, t)))
+            .collect()
+    }
+
+    /// Stacks or unstacks the active pane's tabs.
+    pub fn toggle_stacked(&mut self) {
+        let pane = self.pane_mut();
+        pane.stacked = !pane.stacked;
+    }
+
     pub fn toggle_pin(&mut self) {
         let pane = self.pane_mut();
         if let Some(t) = pane.tabs.get_mut(pane.active) {
@@ -330,6 +367,7 @@ impl Workspace {
             Pane {
                 tabs: vec![tab],
                 active: 0,
+                stacked: false,
             },
         );
         self.active_pane += 1;
@@ -409,6 +447,22 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stacked_panes_show_every_tab_and_are_saved() {
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.open_in_new_tab("b.md");
+        w.split_right();
+        assert_eq!(w.shown_tabs(), [(0, 1), (1, 0)]);
+        w.focus_pane(0);
+        w.toggle_stacked();
+        assert_eq!(w.shown_tabs(), [(0, 0), (0, 1), (1, 0)]);
+        let back = Workspace::restore(&w.snapshot(), |_| true);
+        assert!(back.panes[0].stacked && !back.panes[1].stacked);
+        w.toggle_stacked();
+        assert_eq!(w.pane().shown(), [1]);
+    }
 
     #[test]
     fn open_replaces_active_tab_with_history() {

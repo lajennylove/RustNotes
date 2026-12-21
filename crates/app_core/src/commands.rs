@@ -84,6 +84,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Mod"], "E")],
     },
     Command {
+        id: "workspace:toggle-stacked-tabs",
+        name: "Toggle stacked tabs",
+        default_keys: &[],
+    },
+    Command {
         id: "workspace:toggle-pin",
         name: "Toggle pin",
         default_keys: &[],

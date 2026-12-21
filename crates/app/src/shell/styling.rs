@@ -39,9 +39,9 @@ impl Shell {
         let generation = self.live.generation();
         let shown: Vec<String> = self
             .workspace
-            .panes
-            .iter()
-            .filter_map(|p| p.active_tab())
+            .shown_tabs()
+            .into_iter()
+            .map(|(p, t)| &self.workspace.panes[p].tabs[t])
             .filter(|t| !t.reading)
             .filter_map(|t| t.path.clone())
             .collect();

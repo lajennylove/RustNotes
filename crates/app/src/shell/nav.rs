@@ -189,15 +189,7 @@ impl Shell {
             Side::Files
         };
         self.refresh_rows();
-        let shown: Vec<String> = self
-            .workspace
-            .panes
-            .iter()
-            .filter_map(|p| p.active_tab()?.path.clone())
-            .collect();
-        for path in shown {
-            self.ensure_doc(&path, window, cx);
-        }
+        self.ensure_shown_docs(window, cx);
         self.saved_session = self.session().to_json();
     }
 

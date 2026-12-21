@@ -22,6 +22,7 @@ mod recovery;
 mod search;
 mod shortcuts;
 mod slash;
+mod stack;
 mod styling;
 pub mod theme;
 mod toolbar;
@@ -249,6 +250,8 @@ pub struct Shell {
     sidebar: bool,
     right: panes::RightSidebar,
     graphs: graphview::Graphs,
+    /// Scroll state of stacked panes, by pane index.
+    stacks: HashMap<usize, stack::Stack>,
     shortcuts: Option<shortcuts::Shortcuts>,
     /// WebAssembly plugins from the plugins folder.
     plugins: std::sync::Arc<::plugins::Host>,
@@ -404,6 +407,7 @@ impl Shell {
             sidebar: true,
             right: Default::default(),
             graphs: Default::default(),
+            stacks: HashMap::new(),
             shortcuts: None,
             plugins: plugin_host,
             notes,
@@ -516,9 +520,7 @@ impl Shell {
     }
 
     fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.workspace.active_path().map(str::to_string) {
-            self.ensure_doc(&p, window, cx);
-        }
+        self.ensure_shown_docs(window, cx);
         // In the reading view the (hidden) editor must not take keystrokes.
         let reading = self
             .workspace
@@ -528,6 +530,19 @@ impl Shell {
         match self.workspace.active_path().and_then(|p| self.docs.get(p)) {
             Some(open) if !reading => open.editor.update(cx, |e, cx| e.focus(window, cx)),
             _ => self.focus.focus(window, cx),
+        }
+    }
+
+    /// Loads the note of every tab on screen (all of a stacked pane's).
+    pub(super) fn ensure_shown_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<String> = self
+            .workspace
+            .shown_tabs()
+            .into_iter()
+            .filter_map(|(p, t)| self.workspace.panes[p].tabs[t].path.clone())
+            .collect();
+        for path in shown {
+            self.ensure_doc(&path, window, cx);
         }
     }
 
@@ -842,6 +857,10 @@ impl Shell {
                 self.focus_active_editor(window, cx);
             }
             "workspace:toggle-pin" => self.workspace.toggle_pin(),
+            "workspace:toggle-stacked-tabs" => {
+                self.workspace.toggle_stacked();
+                self.focus_active_editor(window, cx);
+            }
             "markdown:add-metadata-property" => self.open_add_property(window, cx),
             "markdown:toggle-preview" => {
                 self.workspace.toggle_reading();
@@ -1292,21 +1311,132 @@ impl Shell {
             .child(switcher)
     }
 
-    fn render_pane(
+    /// What tab `t` of pane `index` shows below the tab bar: a special view
+    /// (graph, canvas, base) built by the caller, the reading view, or the
+    /// editor with its toolbar.
+    fn render_tab_body(
         &self,
         index: usize,
-        canvas_view: Option<AnyElement>,
+        t: usize,
+        special: Option<AnyElement>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let pane = &self.workspace.panes[index];
-        // Built first: it needs `cx` mutably, the rest borrows the theme.
-        let reading_view = pane
-            .active_tab()
+    ) -> AnyElement {
+        let tab = &self.workspace.panes[index].tabs[t];
+        let reading_view = Some(tab)
             .filter(|t| t.reading)
             .and_then(|t| t.path.as_deref())
             .filter(|p| self.docs.contains_key(*p))
             .map(|p| self.render_reading_view(p, cx));
-        let toolbar = self.render_toolbar(index, cx);
+        let toolbar = self.render_toolbar(index, t, cx);
+        let theme = cx.theme();
+        match tab.path.as_deref() {
+            None if special.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(special)
+                .into_any_element(),
+            Some(_) if special.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(special)
+                .into_any_element(),
+            Some(_) if reading_view.is_some() => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(reading_view)
+                .into_any_element(),
+            Some(path) => match self.docs.get(path) {
+                Some(open) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(toolbar)
+                    .child(div().flex_1().min_h_0().child({
+                        let shell = cx.entity().downgrade();
+                        Editor::new(&open.editor).h_full().bordered(false).on_paste(
+                            move |item, window, cx| {
+                                let items = attach::from_clipboard(item);
+                                if items.is_empty() {
+                                    return false;
+                                }
+                                // After the paste action: the editor is
+                                // still being updated here.
+                                let shell = shell.clone();
+                                window.defer(cx, move |window, cx| {
+                                    shell.update(cx, |s, cx| s.attach(items, window, cx)).ok();
+                                });
+                                true
+                            },
+                        )
+                    }))
+                    // Files dropped on the editor become attachments.
+                    .on_drop(
+                        cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                            let items = paths
+                                .paths()
+                                .iter()
+                                .cloned()
+                                .map(attach::Attachment::File)
+                                .collect();
+                            this.attach(items, window, cx);
+                        }),
+                    )
+                    // Ctrl/Cmd+click follows a link (the click has already
+                    // moved the cursor onto it).
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                            if e.modifiers.control || e.modifiers.platform {
+                                this.follow_link(false, window, cx);
+                            }
+                        }),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .p_4()
+                    .child(format!("{path} is not loaded"))
+                    .into_any_element(),
+            },
+            None => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child("No file is open. Ctrl+O: quick switcher, Ctrl+N: new note")
+                .into_any_element(),
+        }
+    }
+
+    fn render_pane(
+        &self,
+        index: usize,
+        mut special: HashMap<usize, AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let pane = &self.workspace.panes[index];
+        // Built first: they need `cx` mutably, the rest borrows the theme.
+        let bodies: Vec<(usize, AnyElement)> = pane
+            .shown()
+            .into_iter()
+            .map(|t| (t, self.render_tab_body(index, t, special.remove(&t), cx)))
+            .collect();
+        let body = if pane.stacked {
+            self.render_stack(index, bodies, cx)
+        } else {
+            bodies
+                .into_iter()
+                .next()
+                .map(|(_, b)| b)
+                .unwrap_or_else(|| div().flex_1().into_any_element())
+        };
         // The menu sits at the top left: in the sidebar, or here when the
         // sidebar is hidden.
         let menu = (index == 0 && !self.sidebar).then(|| {
@@ -1427,90 +1557,6 @@ impl Shell {
                         }),
                     )
             });
-        let body = match pane.active_tab().and_then(|t| t.path.as_deref()) {
-            None if canvas_view.is_some() => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .children(canvas_view)
-                .into_any_element(),
-            Some(_) if canvas_view.is_some() => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .children(canvas_view)
-                .into_any_element(),
-            Some(_) if reading_view.is_some() => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .children(reading_view)
-                .into_any_element(),
-            Some(path) => match self.docs.get(path) {
-                Some(open) => div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .children(toolbar)
-                    .child(div().flex_1().min_h_0().child({
-                        let shell = cx.entity().downgrade();
-                        Editor::new(&open.editor).h_full().bordered(false).on_paste(
-                            move |item, window, cx| {
-                                let items = attach::from_clipboard(item);
-                                if items.is_empty() {
-                                    return false;
-                                }
-                                // After the paste action: the editor is
-                                // still being updated here.
-                                let shell = shell.clone();
-                                window.defer(cx, move |window, cx| {
-                                    shell.update(cx, |s, cx| s.attach(items, window, cx)).ok();
-                                });
-                                true
-                            },
-                        )
-                    }))
-                    // Files dropped on the editor become attachments.
-                    .on_drop(
-                        cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                            let items = paths
-                                .paths()
-                                .iter()
-                                .cloned()
-                                .map(attach::Attachment::File)
-                                .collect();
-                            this.attach(items, window, cx);
-                        }),
-                    )
-                    // Ctrl/Cmd+click follows a link (the click has already
-                    // moved the cursor onto it).
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
-                            if e.modifiers.control || e.modifiers.platform {
-                                this.follow_link(false, window, cx);
-                            }
-                        }),
-                    )
-                    .into_any_element(),
-                None => div()
-                    .p_4()
-                    .child(format!("{path} is not loaded"))
-                    .into_any_element(),
-            },
-            None => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme.muted_foreground)
-                .child("No file is open. Ctrl+O: quick switcher, Ctrl+N: new note")
-                .into_any_element(),
-        };
         div()
             .id(("pane", index))
             .flex_1()
@@ -1760,21 +1806,31 @@ impl Render for Shell {
             .right
             .shown
             .then(|| self.render_right_sidebar(cx).into_any_element());
+        self.prepare_stacks();
         let panes: Vec<_> = (0..self.workspace.panes.len())
             .map(|i| {
-                let tab = self.workspace.panes[i].active_tab();
-                let canvas_view = if tab.is_some_and(|t| t.graph) {
-                    Some(self.render_graph(graphview::Which::Global, cx))
-                } else {
-                    match tab.and_then(|t| t.path.clone()) {
-                        Some(p) if self.canvases.contains_key(&p) => {
-                            Some(self.render_canvas(&p, cx))
+                // Views that need `&mut self`, per tab on screen.
+                let mut special: HashMap<usize, AnyElement> = HashMap::new();
+                for t in self.workspace.panes[i].shown() {
+                    let tab = &self.workspace.panes[i].tabs[t];
+                    let view = if tab.graph {
+                        Some(self.render_graph(graphview::Which::Global, cx))
+                    } else {
+                        match tab.path.clone() {
+                            Some(p) if self.canvases.contains_key(&p) => {
+                                Some(self.render_canvas(&p, cx))
+                            }
+                            Some(p) if self.bases.contains_key(&p) => {
+                                Some(self.render_base(&p, cx))
+                            }
+                            _ => None,
                         }
-                        Some(p) if self.bases.contains_key(&p) => Some(self.render_base(&p, cx)),
-                        _ => None,
+                    };
+                    if let Some(v) = view {
+                        special.insert(t, v);
                     }
-                };
-                self.render_pane(i, canvas_view, cx).into_any_element()
+                }
+                self.render_pane(i, special, cx).into_any_element()
             })
             .collect();
         let theme = cx.theme();

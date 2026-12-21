@@ -55,6 +55,7 @@ const VIEW: &[Entry] = &[
     Some(("Toggle left sidebar", "app:toggle-left-sidebar")),
     Some(("Toggle right sidebar", "app:toggle-right-sidebar")),
     Some(("Split right", "workspace:split-vertical")),
+    Some(("Stack tabs", "workspace:toggle-stacked-tabs")),
     None,
     Some(("Graph view", "graph:open")),
     Some(("Local graph", "graph:open-local")),

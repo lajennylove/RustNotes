@@ -156,9 +156,10 @@ impl Shell {
     pub(super) fn render_toolbar(
         &self,
         index: usize,
+        tab: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let tab = self.workspace.panes[index].active_tab()?;
+        let tab = self.workspace.panes[index].tabs.get(tab)?;
         let path = tab.path.as_deref()?;
         if tab.reading || !super::files::is_note(path) || !self.docs.contains_key(path) {
             return None;
