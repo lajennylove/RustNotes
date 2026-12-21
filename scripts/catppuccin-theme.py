@@ -1,6 +1,7 @@
 """Writes crates/app/assets/themes/catppuccin.json, a gpui-component theme set
-with the four Catppuccin flavours. Palettes from github.com/catppuccin/palette
-(MIT, see crates/app/assets/themes/NOTICE.md).
+with the four Catppuccin flavours (palettes from github.com/catppuccin/palette,
+MIT, see crates/app/assets/themes/NOTICE.md), and rustnotes.json, RustNotes'
+own gray and rust-orange themes laid out on the same palette names.
 
     python scripts/catppuccin-theme.py
 """
@@ -20,7 +21,15 @@ FLAVOURS = {
 }
 
 
-def theme(name, mode, hexes):
+# RustNotes: neutral grays, rust orange as the accent (the "mauve" slot) and
+# for links and the caret.
+RUSTNOTES = {
+    "Dark": ("dark", "f0a37f e8907a e88aa8 de6a3a e5534b ec7a6f f0945a e6c07b 8fbf6f 6fbfae 7cc3d9 f0a77d e8915f de6a3a dadada b8b8b8 9e9e9e 828282 6e6e6e 5a5a5a 444444 363636 2a2a2a 1e1e1e 181818 121212"),
+    "Light": ("light", "b7410e c0583a b8487a b7410e c62f2f c0473a c2551b a77a12 4f8a2f 2f8a7a 2a86a8 a8461a b04a17 b7410e 262626 474747 5c5c5c 737373 8a8a8a a0a0a0 bdbdbd cccccc dcdcdc f5f5f5 ebebeb e0e0e0"),
+}
+
+
+def theme(name, mode, hexes, family="Catppuccin"):
     p = {n: "#" + h for n, h in zip(NAMES, hexes.split())}
     on = p["base"] if mode == "light" else p["crust"]  # text on an accent colour
     accent = p["mauve"]
@@ -113,12 +122,18 @@ def theme(name, mode, hexes):
         "success.background": p["green"] + "26", "warning.background": p["yellow"] + "26",
         "warning.border": p["yellow"], "syntax": syntax,
     }
-    return {"name": f"Catppuccin {name}", "mode": mode, "colors": colors, "highlight": highlight}
+    return {"name": f"{family} {name}", "mode": mode, "colors": colors, "highlight": highlight}
 
 
 themes = [theme(n, m, h) for n, (m, h) in FLAVOURS.items()]
 out = pathlib.Path(__file__).resolve().parent.parent / "crates/app/assets/themes/catppuccin.json"
 data = {"name": "Catppuccin", "author": "Catppuccin (palettes, MIT)",
         "url": "https://github.com/catppuccin/catppuccin", "themes": themes}
+out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+print(out)
+
+themes = [theme(n, m, h, "RustNotes") for n, (m, h) in RUSTNOTES.items()]
+out = out.with_name("rustnotes.json")
+data = {"name": "RustNotes", "author": "RustNotes (MIT)", "themes": themes}
 out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 print(out)

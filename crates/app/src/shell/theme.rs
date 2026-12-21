@@ -1,7 +1,9 @@
 //! Themes: gpui-component's two defaults plus the built-in Catppuccin set
-//! (`assets/themes/catppuccin.json`). The choice is app-wide, kept in
-//! `app_core::settings` (OS state folder); with none, the app follows the
-//! system's light or dark appearance. Colours that the app draws itself
+//! (`assets/themes/catppuccin.json`) and RustNotes' own gray and rust-orange
+//! pair (`assets/themes/rustnotes.json`). The choice is app-wide, kept in
+//! `app_core::settings` (OS state folder); with none, Catppuccin Macchiato
+//! (the closest to Obsidian's look); "Follow system appearance" is saved as
+//! `system` and follows the system's light or dark appearance. Colours that the app draws itself
 //! (links, callouts, canvas colours, diagrams) come from the active theme.
 //! A vault's installed Obsidian themes (`.obsidian/themes/*/theme.css`) are
 //! imported too, through their CSS variables (`app_core::csstheme`), when
@@ -22,27 +24,37 @@ pub(super) fn mark_css() -> String {
 }
 
 const CATPPUCCIN: &str = include_str!("../../assets/themes/catppuccin.json");
+const RUSTNOTES: &str = include_str!("../../assets/themes/rustnotes.json");
+/// The theme used until the user picks one.
+pub(super) const DEFAULT_THEME: &str = "Catppuccin Macchiato";
+/// The saved name of "Follow system appearance".
+const SYSTEM: &str = "system";
 
 fn settings_path() -> Option<PathBuf> {
     app_core::session::default_state_dir().map(|d| settings::settings_file(&d))
 }
 
-/// The saved theme choice (`None`: follow the system).
+/// The theme in use: the saved choice, else the default (`None`: follow
+/// the system).
 pub(super) fn saved_theme() -> Option<String> {
-    settings_path()
+    let saved = settings_path()
         .map(|f| Settings::load(&f))
-        .and_then(|s| s.theme().map(str::to_string))
+        .and_then(|s| s.theme().map(str::to_string));
+    match saved.as_deref() {
+        None => Some(DEFAULT_THEME.to_string()),
+        Some(SYSTEM) => None,
+        Some(_) => saved,
+    }
 }
 
 /// Registers the built-in themes and applies the saved choice.
 pub fn init(cx: &mut App) {
-    if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(CATPPUCCIN) {
-        eprintln!("built-in themes: {e}");
+    for set in [CATPPUCCIN, RUSTNOTES] {
+        if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(set) {
+            eprintln!("built-in themes: {e}");
+        }
     }
-    let chosen = settings_path()
-        .map(|f| Settings::load(&f))
-        .and_then(|s| s.theme().map(str::to_string));
-    apply(chosen.as_deref(), cx);
+    apply(saved_theme().as_deref(), cx);
 }
 
 /// Applies a theme by name, or follows the system with `None` (or a name
@@ -130,9 +142,7 @@ impl Shell {
     }
 
     pub(super) fn theme_picks(&self, query: &str, cx: &App) -> Vec<(SharedString, Pick)> {
-        let current = settings_path()
-            .map(|f| Settings::load(&f))
-            .and_then(|s| s.theme().map(str::to_string));
+        let current = saved_theme();
         let mut names: Vec<(String, Option<String>)> =
             vec![("Follow system appearance".into(), None)];
         for config in ThemeRegistry::global(cx).sorted_themes() {
@@ -151,7 +161,12 @@ impl Shell {
 
     pub(super) fn choose_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let found = apply(name.as_deref(), cx);
-        let saved = name.filter(|_| found);
+        // Following the system is a choice too: saved, so the default does
+        // not come back.
+        let saved = match name {
+            None => Some(SYSTEM.to_string()),
+            Some(n) => found.then_some(n),
+        };
         if let Some(file) = settings_path()
             && let Err(e) = Settings::update(&file, |s| s.set_theme(saved.as_deref()))
         {
@@ -263,6 +278,27 @@ pub(super) fn canvas_color(c: app_core::canvas::Color, cx: &App) -> Hsla {
 
 #[cfg(test)]
 mod tests {
+    /// The built-in sets parse, hold the default, and every colour they
+    /// write is one gpui-component keeps.
+    #[test]
+    fn built_in_themes_load_and_hold_the_default() {
+        let mut names = Vec::new();
+        for json in [super::CATPPUCCIN, super::RUSTNOTES] {
+            let set: gpui_component::ThemeSet = serde_json::from_str(json).unwrap();
+            let raw: serde_json::Value = serde_json::from_str(json).unwrap();
+            for (theme, written) in set.themes.iter().zip(raw["themes"].as_array().unwrap()) {
+                names.push(theme.name.to_string());
+                let back = serde_json::to_value(&theme.colors).unwrap();
+                for (key, value) in written["colors"].as_object().unwrap() {
+                    assert_eq!(back.get(key), Some(value), "{}: {key}", theme.name);
+                }
+            }
+        }
+        assert!(names.iter().any(|n| n == super::DEFAULT_THEME));
+        assert!(names.iter().any(|n| n == "RustNotes Dark"));
+        assert!(names.iter().any(|n| n == "RustNotes Light"));
+    }
+
     /// Every colour key the importer writes is one gpui-component knows:
     /// an unknown key would be dropped without a word.
     #[test]
