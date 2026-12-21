@@ -215,6 +215,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "graph",
+ "imagesize 0.15.0",
  "jiff 0.2.46",
  "live",
  "lsp-types",

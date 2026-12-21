@@ -499,7 +499,8 @@ impl Shell {
             },
         );
         // Live Preview follows every change of text or cursor.
-        self.install_live(&editor, cx);
+        let live = live_preview::Live::default();
+        self.install_live(&editor, &live, cx);
         let live_observer = cx.observe(&editor, |this: &mut Self, editor, cx| {
             this.update_live(&editor, cx);
         });
@@ -517,7 +518,7 @@ impl Shell {
                 fills,
                 restyle: true,
                 styled_generation: 0,
-                live: Default::default(),
+                live,
                 _subscription: subscription,
                 _live_observer: live_observer,
             },
@@ -1824,6 +1825,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_reading(window, cx);
         self.prepare_styling(cx);
+        self.prepare_live(cx);
         self.prepare_panes(cx);
         let right = self
             .right

@@ -150,6 +150,10 @@ impl InlineTokenPresentation {
         self.hover_listener = Some(Rc::new(listener));
         self
     }
+    /// RustNotes: whether the application installed this presentation.
+    pub(super) fn is_app_owned(&self) -> bool {
+        self.app_owned
+    }
     pub(super) fn has_hover_listener(&self) -> bool {
         self.hover_listener.is_some()
     }

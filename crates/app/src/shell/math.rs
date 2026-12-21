@@ -15,6 +15,7 @@ use gpui_component::text::{
     markdown_ast::Node,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Formulas are typeset at this multiple of their shown size, so they stay
@@ -40,16 +41,16 @@ type Key = (String, bool, u32, u32);
 
 static FORMULAS: LazyLock<Mutex<HashMap<Key, Formula>>> = LazyLock::new(Default::default);
 
+/// Counts finished formulas, so views waiting for one know to look again.
+static FINISHED: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn finished() -> u64 {
+    FINISHED.load(Ordering::Relaxed)
+}
+
 /// The typeset formula, or `Pending` while a background thread works on it
 /// (the window is redrawn when it is done).
-fn formula(
-    tex: &str,
-    display: bool,
-    size: f32,
-    color: u32,
-    window: &mut Window,
-    cx: &mut App,
-) -> Formula {
+fn formula(tex: &str, display: bool, size: f32, color: u32, cx: &mut App) -> Formula {
     let key = (tex.to_string(), display, size.to_bits(), color);
     {
         let mut formulas = FORMULAS.lock().unwrap();
@@ -73,14 +74,29 @@ fn formula(
             Err(_) => Formula::Failed,
         }
     });
-    window
-        .spawn(cx, async move |cx| {
-            let done = task.await;
-            FORMULAS.lock().unwrap().insert(key, done);
-            cx.update(|window, _| window.refresh()).ok();
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let done = task.await;
+        FORMULAS.lock().unwrap().insert(key, done);
+        FINISHED.fetch_add(1, Ordering::Relaxed);
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
     Formula::Pending
+}
+
+/// A formula for the editor, at its font size and in the text colour:
+/// `(image, width, height)` once typeset; asks for it otherwise.
+pub(super) fn for_editor(tex: &str, display: bool, cx: &mut App) -> Option<(Arc<Image>, f32, f32)> {
+    let size = f32::from(cx.theme().mono_font_size) * if display { DISPLAY_SCALE } else { 1.0 };
+    match formula(tex, display, size, text_color(cx), cx) {
+        Formula::Ready {
+            image,
+            width,
+            height,
+            ..
+        } => Some((image, width, height)),
+        Formula::Pending | Formula::Failed => None,
+    }
 }
 
 fn text_color(cx: &App) -> u32 {
@@ -121,7 +137,7 @@ impl MarkdownPlugin for DisplayMath {
         let size = f32::from(window.rem_size()) * DISPLAY_SCALE;
         let color = text_color(cx);
         let row = div().w_full().flex().justify_center().py_2();
-        match formula(&tex, true, size, color, window, cx) {
+        match formula(&tex, true, size, color, cx) {
             Formula::Ready {
                 image,
                 width,
@@ -162,12 +178,12 @@ impl MarkdownPlugin for InlineMath {
         &self,
         node: &MarkdownNode,
         context: &InlineRenderContext,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
         let (tex, display) = node.data::<(String, bool)>()?;
         let size = f32::from(context.font_size());
-        match formula(tex, *display, size, text_color(cx), window, cx) {
+        match formula(tex, *display, size, text_color(cx), cx) {
             Formula::Ready {
                 image,
                 width,

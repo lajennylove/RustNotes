@@ -314,6 +314,181 @@ fn emphasis(
     pairs
 }
 
+/// What an embedded object shows in place of its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Object {
+    /// An image file in the vault (`![[pic.png|300]]`, `![](pic.png)`), with
+    /// the width asked for, if any.
+    Image { target: String, width: Option<u32> },
+    /// A formula: `$...$` inline, `$$...$$` (one line or several) displayed.
+    Math { tex: String, display: bool },
+}
+
+/// An object found in the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    /// The source the object is drawn over (on one line).
+    pub range: Range<usize>,
+    pub object: Object,
+    /// Other source hidden with it: the further lines of a `$$` block.
+    pub hidden: Vec<Range<usize>>,
+    /// The lines shown as source together when the cursor is on any of them.
+    pub block: Range<usize>,
+    /// Nothing else on its line: the object can take the line's place
+    /// instead of sitting below it.
+    pub alone: bool,
+}
+
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "avif"];
+
+fn is_image_path(target: &str) -> bool {
+    target
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Image embeds and formulas, outside code, front matter and comments.
+pub fn objects(text: &str) -> Vec<Placed> {
+    let skip = skipped_blocks(text);
+    let (_, code, _) = scan_lines(text, &skip);
+    let hidden_by = |r: &Range<usize>| {
+        skip.iter()
+            .chain(code.iter())
+            .any(|s| s.start < r.end && r.start < s.end)
+    };
+    let line_of = |at: usize| -> Range<usize> {
+        let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let to = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        let to = if text[..to].ends_with('\r') {
+            to - 1
+        } else {
+            to
+        };
+        from..to
+    };
+    let alone = |r: &Range<usize>| {
+        let line = line_of(r.start);
+        text[line.start..r.start].trim().is_empty() && text[r.end..line.end].trim().is_empty()
+    };
+    let mut out = Vec::new();
+    for link in ofm::parse(text).links {
+        if !link.embed || !is_image_path(&link.target) || hidden_by(&link.range) {
+            continue;
+        }
+        let r = link.range.clone();
+        if text[r.clone()].contains('\n') {
+            continue;
+        }
+        // `|300` or `|300x200` after the alias asks for a width.
+        let width = link
+            .alias
+            .as_deref()
+            .and_then(|a| a.rsplit('|').next())
+            .and_then(|w| w.split('x').next())
+            .and_then(|w| w.trim().parse().ok());
+        out.push(Placed {
+            object: Object::Image {
+                target: link.target.clone(),
+                width,
+            },
+            hidden: Vec::new(),
+            block: line_of(r.start),
+            alone: alone(&r),
+            range: r,
+        });
+    }
+    let mut block: Option<(usize, Vec<Range<usize>>)> = None;
+    for (start, line) in lines(text) {
+        let range = start..start + line.len();
+        if let Some((open, rest)) = block.as_mut() {
+            if line.trim_end().ends_with("$$") {
+                if !line.is_empty() {
+                    rest.push(range.clone());
+                }
+                let (open, rest) = (*open, std::mem::take(rest));
+                let first = line_of(open);
+                let body = &text[first.start..range.end];
+                let tex = body.trim().trim_start_matches("$$").trim_end_matches("$$");
+                out.push(Placed {
+                    object: Object::Math {
+                        tex: tex.trim().to_string(),
+                        display: true,
+                    },
+                    range: first.clone(),
+                    hidden: rest,
+                    block: first.start..range.end,
+                    alone: true,
+                });
+                block = None;
+            } else if !line.is_empty() {
+                rest.push(range);
+            }
+            continue;
+        }
+        if hidden_by(&range) {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with("$$") && !trimmed[2..].contains("$$") {
+            block = Some((start + (line.len() - line.trim_start().len()), Vec::new()));
+            continue;
+        }
+        for (r, tex, display) in line_math(line, start) {
+            if hidden_by(&r) {
+                continue;
+            }
+            out.push(Placed {
+                object: Object::Math { tex, display },
+                hidden: Vec::new(),
+                block: range.clone(),
+                alone: alone(&r),
+                range: r,
+            });
+        }
+    }
+    out.sort_by_key(|p| p.range.start);
+    out
+}
+
+/// `$...$` and `$$...$$` within one line. Like Obsidian, single-dollar math
+/// has no space just inside its dollars and no digit right after, so
+/// "costs $5 and $10" stays text; `\$` is a dollar sign.
+fn line_math(line: &str, at: usize) -> Vec<(Range<usize>, String, bool)> {
+    let b = line.as_bytes();
+    let dollar = |i: usize| b.get(i) == Some(&b'$') && (i == 0 || b[i - 1] != b'\\');
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !dollar(i) {
+            i += 1;
+            continue;
+        }
+        if dollar(i + 1) {
+            let close = (i + 2..b.len().saturating_sub(1)).find(|&j| dollar(j) && dollar(j + 1));
+            match close {
+                Some(j) if j > i + 2 => {
+                    out.push((at + i..at + j + 2, line[i + 2..j].trim().to_string(), true));
+                    i = j + 2;
+                }
+                _ => i += 2,
+            }
+            continue;
+        }
+        let close = (i + 1..b.len()).find(|&j| dollar(j));
+        let Some(j) = close else { break };
+        let inner = &line[i + 1..j];
+        let spaced = inner.starts_with(char::is_whitespace) || inner.ends_with(char::is_whitespace);
+        let digit_after = b.get(j + 1).is_some_and(u8::is_ascii_digit);
+        if !inner.is_empty() && !spaced && !digit_after && !dollar(j + 1) {
+            out.push((at + i..at + j + 1, inner.to_string(), false));
+            i = j + 1;
+        } else {
+            i = j;
+        }
+    }
+    out
+}
+
 /// The byte range of the lines that `selection` touches, from the start of
 /// its first line to the end of its last (line break excluded).
 pub fn touched_lines(text: &str, selection: Range<usize>) -> Range<usize> {
@@ -381,6 +556,45 @@ mod tests {
         let t = "a ~~gone~~ b ~~x~ `~~c~~`\n```\n~~no~~\n```\n";
         let got: Vec<&str> = struck(t).into_iter().map(|r| &t[r]).collect();
         assert_eq!(got, ["gone"]);
+    }
+
+    #[test]
+    fn finds_images_and_formulas() {
+        let t = "![[a.png|300]]\nSee ![x](b/c.jpg) and $x^2$, costs $5 and $10.\n$$E=mc^2$$\n$$\na\n\nb\n$$\n`$no$` ![[note]]\n";
+        let got: Vec<(&str, Object, bool, usize)> = objects(t)
+            .into_iter()
+            .map(|p| (&t[p.range], p.object, p.alone, p.hidden.len()))
+            .collect();
+        let math = |tex: &str, display| Object::Math {
+            tex: tex.into(),
+            display,
+        };
+        assert_eq!(
+            got,
+            [
+                (
+                    "![[a.png|300]]",
+                    Object::Image {
+                        target: "a.png".into(),
+                        width: Some(300)
+                    },
+                    true,
+                    0
+                ),
+                (
+                    "![x](b/c.jpg)",
+                    Object::Image {
+                        target: "b/c.jpg".into(),
+                        width: None
+                    },
+                    false,
+                    0
+                ),
+                ("$x^2$", math("x^2", false), false, 0),
+                ("$$E=mc^2$$", math("E=mc^2", true), true, 0),
+                ("$$", math("a\n\nb", true), true, 3),
+            ]
+        );
     }
 
     #[test]

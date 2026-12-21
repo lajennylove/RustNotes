@@ -15,5 +15,8 @@ Changes (all marked `RustNotes:` in the source):
   the application install the token renderer and click listener; a styled
   control's per-frame `install_token_presentation` then leaves them alone
   (gpui-component's `Editor` element offers no token renderer).
+- `src/input/base/element.rs`: tokens drawn by such an application renderer
+  are not clipped to their row, so an image or formula can extend over the
+  spacer rows reserved below its line.
 
 Nothing else is changed.

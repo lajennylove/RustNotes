@@ -2738,7 +2738,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .items_center()
             .h(token.line_height())
             .max_w(token.available_width())
-            .overflow_hidden()
+            // RustNotes: an application's tokens may draw past their row
+            // (images and formulas over spacer rows).
+            .when(!presentation.is_app_owned(), |this| this.overflow_hidden())
             // A token is an object, not text: the arrow, never the I-beam.
             .cursor_default()
             .when(accessible, |this| {
