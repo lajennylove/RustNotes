@@ -23,6 +23,7 @@ mcp = { path = "crates/mcp" }
 math = { path = "crates/math" }
 diagram = { path = "crates/diagram" }
 graph = { path = "crates/graph" }
+bases = { path = "crates/bases" }
 base64 = "0.22"
 memchr = "2"
 notify = "9"

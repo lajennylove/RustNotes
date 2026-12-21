@@ -59,7 +59,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let path = match target {
-            Some(p) if super::files::is_note(&p) || super::canvas::is_canvas(&p) => p,
+            Some(p) if super::files::opens_in_app(&p) => p,
             Some(p) => {
                 self.open_attachment(&p, cx);
                 return;

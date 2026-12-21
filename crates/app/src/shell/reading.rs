@@ -112,6 +112,9 @@ pub(super) struct ReadingCache {
     /// The note text it was made from.
     source: String,
     reading: Arc<Reading>,
+    /// For notes that show bases: the vault generation of the base data
+    /// used (0 while it was still loading).
+    base_generation: Option<u64>,
 }
 
 impl Shell {
@@ -138,11 +141,32 @@ impl Shell {
                 return;
             };
             let text = open.doc.text();
-            if open.reading.as_ref().is_some_and(|r| r.source == text) {
-                return;
-            }
+            // `Some(used)` when the view is current but shows bases.
+            let current = match &open.reading {
+                Some(r) if r.source == text => match r.base_generation {
+                    None => return,
+                    used => used,
+                },
+                _ => None,
+            };
             let text = text.to_string();
+            if let Some(used) = current {
+                // Bases in the note: redrawn when newer vault data arrives,
+                // which is asked for when the vault changed.
+                if used != self.live.generation() {
+                    self.request_base_data(false, cx);
+                }
+                let data_generation = self.base_data.as_ref().map(|((g, _), _)| *g);
+                if data_generation.is_none_or(|g| g == used) {
+                    return;
+                }
+            }
             let reading = Arc::new(self.render_reading(path, &text));
+            let wanted = self.base_wanted.take();
+            if let Some(times) = wanted.want {
+                self.request_base_data(times, cx);
+            }
+            let base_generation = wanted.used;
             let open = self.docs.get_mut(path).expect("checked above");
             match &mut open.reading {
                 Some(cache) => {
@@ -151,6 +175,7 @@ impl Shell {
                         .update(cx, |v, cx| v.set_text(&reading.markdown, cx));
                     cache.source = text;
                     cache.reading = reading;
+                    cache.base_generation = base_generation;
                 }
                 None => {
                     let markdown = reading.markdown.clone();
@@ -159,6 +184,7 @@ impl Shell {
                         view,
                         source: text,
                         reading,
+                        base_generation,
                     });
                 }
             }
@@ -239,10 +265,13 @@ impl Shell {
             })
         };
         let mark = super::theme::mark_css();
+        let base =
+            |yaml: &str, view: Option<&str>, source: &str| self.base_markdown(yaml, view, source);
         let cx = reading::Context {
             table: &table,
             load: &load,
             mark: Some(&mark),
+            base: Some(&base),
         };
         reading::render(text, path, &cx)
     }

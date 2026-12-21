@@ -18,6 +18,9 @@ const MAX_EMBED_DEPTH: usize = 3;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
 
 /// What the reading view needs to resolve links and embeds.
+/// (YAML, view name, showing note) to Markdown; see [`Context::base`].
+pub type BaseRenderer<'a> = dyn Fn(&str, Option<&str>, &str) -> String + 'a;
+
 pub struct Context<'a> {
     pub table: &'a LinkTable,
     /// The text of a vault file, for note embeds.
@@ -25,6 +28,10 @@ pub struct Context<'a> {
     /// Background of `==highlights==` as a CSS colour (`#rrggbbaa`), or the
     /// viewer's default.
     pub mark: Option<&'a str>,
+    /// Renders a base as Markdown: (the base's YAML, the view name from
+    /// `![[File.base#View]]`, the note showing it). Without it, base blocks
+    /// stay code and base embeds stay links.
+    pub base: Option<&'a BaseRenderer<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,6 +243,11 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
         edits.push((link.range.clone(), replacement));
     }
     edits.extend(callouts(text, &doc));
+    if let Some(base) = cx.base {
+        for (range, yaml) in base_blocks(text) {
+            edits.push((range, format!("{}\n", base(&yaml, None, path).trim_end())));
+        }
+    }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
 
     let mut out = String::with_capacity(text.len() + text.len() / 8);
@@ -304,7 +316,17 @@ fn link_markdown(
         let alt = escape(resolve::basename(&path));
         return format!("![{alt}](<{}>)", file_url(&path, None));
     }
-    if !path.to_lowercase().ends_with(".md") {
+    let lower = path.to_lowercase();
+    if lower.ends_with(".base")
+        && let Some(base) = cx.base
+        && alone_on_line(text, link)
+        && let Some(yaml) = (cx.load)(&path)
+    {
+        let name = escape(resolve::basename(&path));
+        let title = format!("**[{name}](<{}>)**", file_url(&path, None));
+        return format!("{title}\n\n{}", base(&yaml, sub, source).trim_end());
+    }
+    if !lower.ends_with(".md") {
         let name = escape(resolve::basename(&path));
         let link = format!("[{name}](<{}>)", file_url(&path, None));
         return match attachment_kind(&path) {
@@ -313,12 +335,7 @@ fn link_markdown(
         };
     }
     // A note embed: inlined as a quote when it stands on its own line.
-    let line_start = text[..link.range.start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = text[link.range.end..]
-        .find('\n')
-        .map_or(text.len(), |i| link.range.end + i);
-    let alone = text[line_start..link.range.start].trim().is_empty()
-        && text[link.range.end..line_end].trim().is_empty();
+    let alone = alone_on_line(text, link);
     let title = escape(&link_label(link));
     let open = format!("[{title}](<{}>)", file_url(&path, sub));
     if !alone || stack.len() >= MAX_EMBED_DEPTH || stack.contains(&path) {
@@ -348,6 +365,58 @@ fn link_markdown(
         }
     }
     quoted.trim_end().to_string()
+}
+
+fn alone_on_line(text: &str, link: &ofm::Link) -> bool {
+    let line_start = text[..link.range.start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[link.range.end..]
+        .find('\n')
+        .map_or(text.len(), |i| link.range.end + i);
+    text[line_start..link.range.start].trim().is_empty()
+        && text[link.range.end..line_end].trim().is_empty()
+}
+
+/// ```` ```base ```` code blocks: (the whole block's range, its YAML).
+pub fn base_blocks(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    // (fence, start of the block, start of its body, is a base block)
+    let mut open: Option<(String, usize, usize, bool)> = None;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        let indent = trimmed.len() - trimmed.trim_start_matches(' ').len();
+        let t = trimmed.trim_start_matches(' ');
+        match &open {
+            Some((fence, block, body, is_base)) => {
+                if indent <= 3
+                    && t.starts_with(fence.as_str())
+                    && t.trim_start_matches(fence.chars().next().unwrap_or('`'))
+                        .trim()
+                        .is_empty()
+                {
+                    if *is_base {
+                        out.push((*block..at, text[*body..start].to_string()));
+                    }
+                    open = None;
+                }
+            }
+            None if indent <= 3 && (t.starts_with("```") || t.starts_with("~~~")) => {
+                let c = t.chars().next().unwrap_or('`');
+                let n = t.len() - t.trim_start_matches(c).len();
+                let info = t[n..].trim();
+                open = Some((
+                    c.to_string().repeat(n),
+                    start,
+                    at,
+                    info.eq_ignore_ascii_case("base"),
+                ));
+            }
+            None => {}
+        }
+    }
+    out
 }
 
 /// What an embedded file is, for the label in front of its link: the reading
@@ -520,7 +589,40 @@ mod tests {
             table,
             load,
             mark: None,
+            base: None,
         }
+    }
+
+    #[test]
+    fn base_blocks_and_embeds_go_through_the_renderer() {
+        let text = "Intro\n```base\nviews:\n  - type: table\n```\n~~~js\n```base\n~~~\n![[Books.base#Shelf]]\n";
+        let blocks = base_blocks(text);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].1, "views:\n  - type: table\n");
+        assert_eq!(
+            &text[blocks[0].0.clone()],
+            "```base\nviews:\n  - type: table\n```\n"
+        );
+        let table = LinkTable::new(["Note.md".to_string(), "Books.base".to_string()]);
+        let load = |p: &str| (p == "Books.base").then(|| "views: []".to_string());
+        let base = |yaml: &str, view: Option<&str>, source: &str| {
+            format!("BASE[{}|{}|{source}]", yaml.trim(), view.unwrap_or("-"))
+        };
+        let cx = Context {
+            table: &table,
+            load: &load,
+            mark: None,
+            base: Some(&base),
+        };
+        let out = render(text, "Note.md", &cx).markdown;
+        assert!(
+            out.contains("Intro\nBASE[views:\n  - type: table|-|Note.md]\n~~~js"),
+            "{out}"
+        );
+        assert!(
+            out.contains("](<rn:file/Books.base>)**\n\nBASE[views: []|Shelf|Note.md]"),
+            "{out}"
+        );
     }
 
     #[test]

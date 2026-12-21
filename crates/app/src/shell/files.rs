@@ -22,6 +22,12 @@ pub(super) fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
 
+/// Files RustNotes shows in a tab of its own (the rest open in the
+/// system's app).
+pub(super) fn opens_in_app(path: &str) -> bool {
+    is_note(path) || super::canvas::is_canvas(path) || super::bases::is_base(path)
+}
+
 pub(super) fn parent(path: &str) -> &str {
     path.rfind('/').map_or("", |i| &path[..i])
 }
@@ -36,17 +42,11 @@ pub(super) fn join(folder: &str, name: &str) -> String {
 
 impl Shell {
     /// Opens a file RustNotes does not show itself (a PDF, a picture, a
-    /// recording) in the system's default app. Bases wait for their own
-    /// view: another app might rewrite them.
+    /// recording) in the system's default app.
     pub(super) fn open_attachment(&mut self, path: &str, cx: &mut Context<Self>) {
-        let lower = path.to_ascii_lowercase();
-        if lower.ends_with(".base") {
-            self.status = Some(format!("{path} cannot be opened in RustNotes yet.").into());
-        } else {
-            match self.vault.resolve(path) {
-                Ok(full) => cx.open_with_system(&full),
-                Err(e) => self.status = Some(format!("Cannot open {path}: {e}").into()),
-            }
+        match self.vault.resolve(path) {
+            Ok(full) => cx.open_with_system(&full),
+            Err(e) => self.status = Some(format!("Cannot open {path}: {e}").into()),
         }
         cx.notify();
     }
@@ -594,7 +594,7 @@ impl Shell {
                             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                                 if is_dir {
                                     this.toggle_folder(&path, cx);
-                                } else if is_note(&path) || super::canvas::is_canvas(&path) {
+                                } else if opens_in_app(&path) {
                                     let m = e.modifiers();
                                     let new_tab = m.control || m.platform;
                                     this.open(&path, new_tab, window, cx);

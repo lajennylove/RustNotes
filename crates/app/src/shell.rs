@@ -1,6 +1,7 @@
 //! The main window: file explorer, search pane, panes with tabs, editors,
 //! quick switcher, command palette and status bar.
 
+mod bases;
 mod bookmarks;
 mod canvas;
 mod drag;
@@ -161,6 +162,12 @@ pub struct Shell {
     bookmarks: bookmarks::BookmarkFile,
     /// Open `.canvas` files, by path.
     canvases: HashMap<String, canvas::CanvasDoc>,
+    /// Open `.base` files, by path, and the vault data they share.
+    bases: HashMap<String, bases::BaseDoc>,
+    base_data: bases::SharedData,
+    base_data_task: Option<((u64, bool), Task<()>)>,
+    /// What the last reading render needed from `base_data`.
+    base_wanted: std::cell::Cell<bases::Wanted>,
     search_input: Entity<InputState>,
     search: search::SearchState,
     search_task: Option<Task<()>>,
@@ -308,6 +315,10 @@ impl Shell {
             side: Side::Files,
             bookmarks: Default::default(),
             canvases: HashMap::new(),
+            bases: HashMap::new(),
+            base_data: None,
+            base_data_task: None,
+            base_wanted: Default::default(),
             search_input,
             search: Default::default(),
             search_task: None,
@@ -350,6 +361,9 @@ impl Shell {
         }
         if canvas::is_canvas(path) {
             return self.ensure_canvas(path);
+        }
+        if bases::is_base(path) {
+            return self.ensure_base(path);
         }
         let doc = match Document::open(&self.vault, path) {
             Ok(d) => d,
@@ -445,6 +459,7 @@ impl Shell {
     /// Saves and forgets documents no tab shows any more.
     fn release_unused_docs(&mut self) {
         self.release_unused_canvases();
+        self.release_unused_bases();
         let shown: Vec<String> = self
             .workspace
             .open_paths()
@@ -506,6 +521,7 @@ impl Shell {
             self.rebuild_tree_in_background(cx);
         }
         changed |= self.check_canvases();
+        changed |= self.check_bases();
         // Obsidian may change bookmarks.json while both are open.
         if self.side == Side::Bookmarks && self.sidebar {
             changed |= self.refresh_bookmarks();
@@ -610,14 +626,28 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = name.trim().trim_end_matches(".md");
+        self.create_file(folder, name, "md", b"", window, cx);
+    }
+
+    /// Creates `folder/name.ext` (numbered if taken) and opens it.
+    fn create_file(
+        &mut self,
+        folder: &str,
+        name: &str,
+        ext: &str,
+        content: &[u8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let suffix = format!(".{ext}");
+        let name = name.trim().trim_end_matches(suffix.as_str());
         let name = if name.is_empty() { "Untitled" } else { name };
         let base = if folder.is_empty() {
             name.to_string()
         } else {
             format!("{folder}/{name}")
         };
-        let mut path = format!("{base}.md");
+        let mut path = format!("{base}{suffix}");
         let mut n = 1;
         while self
             .vault
@@ -625,13 +655,13 @@ impl Shell {
             .map(|p| p.exists())
             .unwrap_or(true)
         {
-            path = format!("{base} {n}.md");
+            path = format!("{base} {n}{suffix}");
             n += 1;
             if n > 10_000 {
                 return;
             }
         }
-        match self.vault.create(&path, b"") {
+        match self.vault.create(&path, content) {
             Ok(_) => {
                 self.live.refresh_paths(&[path.as_str()]);
                 self.rebuild_tree();
@@ -666,6 +696,25 @@ impl Shell {
             "file-explorer:new-file" => {
                 // Obsidian's default: new notes go in the vault root.
                 self.create_note("", "Untitled", window, cx)
+            }
+            "bases:new-file" => {
+                // Next to the active file, as Obsidian does.
+                let folder = self
+                    .workspace
+                    .active_path()
+                    .map(|p| files::parent(p).to_string())
+                    .unwrap_or_default();
+                self.create_file(
+                    &folder,
+                    "Untitled",
+                    "base",
+                    ::bases::NEW_BASE.as_bytes(),
+                    window,
+                    cx,
+                )
+            }
+            "bases:insert" => {
+                self.insert_text(format!("```base\n{}```\n", ::bases::NEW_BASE), window, cx)
             }
             "file-explorer:new-folder" => self.show_overlay(
                 Overlay::NewFolder {
@@ -1366,7 +1415,15 @@ impl Shell {
             .border_color(theme.border)
             .text_color(theme.muted_foreground)
             .when_some(active.clone(), |d, path| {
-                d.child(path).child(if dirty { "unsaved" } else { "saved" })
+                // Bases are read only: nothing to save.
+                let state = if bases::is_base(&path) {
+                    "read only"
+                } else if dirty {
+                    "unsaved"
+                } else {
+                    "saved"
+                };
+                d.child(path).child(state)
             })
             .when(conflict, |d| {
                 d.child(
@@ -1529,9 +1586,13 @@ impl Render for Shell {
                 let canvas_view = if tab.is_some_and(|t| t.graph) {
                     Some(self.render_graph(graphview::Which::Global, cx))
                 } else {
-                    tab.and_then(|t| t.path.clone())
-                        .filter(|p| self.canvases.contains_key(p))
-                        .map(|p| self.render_canvas(&p, cx))
+                    match tab.and_then(|t| t.path.clone()) {
+                        Some(p) if self.canvases.contains_key(&p) => {
+                            Some(self.render_canvas(&p, cx))
+                        }
+                        Some(p) if self.bases.contains_key(&p) => Some(self.render_base(&p, cx)),
+                        _ => None,
+                    }
                 };
                 self.render_pane(i, canvas_view, cx).into_any_element()
             })

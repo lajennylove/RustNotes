@@ -153,7 +153,12 @@ impl Shell {
 
     /// Replaces the selection (or inserts at the cursor) in the active note,
     /// leaving the reading view for the editor if needed.
-    fn insert_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn insert_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(path) = self.workspace.active_path().map(str::to_string) else {
             self.status = Some("Open a note first.".into());
             return;

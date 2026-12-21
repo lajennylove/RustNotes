@@ -1,0 +1,21 @@
+[package]
+name = "bases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Obsidian Bases (.base files): expressions, filters, formulas, views"
+
+[dependencies]
+app_core.workspace = true
+jiff = "0.2.46"
+ofm.workspace = true
+rayon.workspace = true
+regex.workspace = true
+resolve.workspace = true
+# YAML of .base files and note properties (MIT or Apache-2.0; already in
+# the build through Typst).
+serde_yaml = "0.9"
+
+[lints]
+workspace = true

@@ -44,6 +44,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Mod"], "N")],
     },
     Command {
+        id: "bases:new-file",
+        name: "Bases: Create new base",
+        default_keys: &[],
+    },
+    Command {
+        id: "bases:insert",
+        name: "Bases: Insert new base",
+        default_keys: &[],
+    },
+    Command {
         id: "workspace:new-tab",
         name: "New tab",
         default_keys: &[(&["Mod"], "T")],
