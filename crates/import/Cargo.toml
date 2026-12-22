@@ -1,0 +1,24 @@
+[package]
+name = "import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "RustNotes importers: Notion's Markdown & CSV export to a vault."
+publish = false
+
+[dependencies]
+vault.workspace = true
+regex.workspace = true
+# Reading Notion's export (MIT): Deflate through flate2 (MIT OR Apache-2.0),
+# with its default miniz_oxide backend, as in the plugins crate.
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+bases.workspace = true
+jiff = "0.2.46"
+
+[lints]
+workspace = true

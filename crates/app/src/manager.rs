@@ -253,6 +253,63 @@ impl Manager {
         }
     }
 
+    /// "Import from Notion": Notion's Markdown & CSV export (`.zip`) becomes
+    /// a new vault named `Notion` (`Notion 1`…) in a folder the user picks,
+    /// then opens.
+    fn import_notion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut picked))) = paths.await else {
+                return;
+            };
+            if picked.is_empty() {
+                return;
+            }
+            let zip = picked.remove(0);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.pick_folder(
+                    "Create the vault here",
+                    window,
+                    cx,
+                    move |this, parent, window, cx| this.run_notion_import(zip, parent, window, cx),
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn run_notion_import(
+        &mut self,
+        zip: PathBuf,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = Some(("Importing from Notion…".into(), false));
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let name = import::notion::free_folder(&parent, "Notion");
+            let path = vaults::create(&parent, &name)?;
+            let vault = vault::Vault::open(&path).map_err(|e| e.to_string())?;
+            import::notion::import_into(&zip, &vault, import::notion::Options::default())
+                .map(|_| path.clone())
+                .map_err(|e| format!("{e} (the new vault is {})", path.display()))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(path) => this.open(path, window, cx),
+                Err(e) => this.report(Err(format!("Notion import failed: {e}")), cx),
+            });
+        })
+        .detach();
+    }
+
     fn add_from_obsidian(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let n = paths.len();
         let result = windows::update_settings(|s| {
@@ -526,6 +583,15 @@ impl Render for Manager {
                 .on_click(cx.listener(|this, _, window, cx| this.open_folder(window, cx))),
             cx,
         );
+        let notion = Self::section(
+            "Import from Notion",
+            "In Notion, Settings ▸ Export all workspace content as Markdown & CSV, then pick the .zip. It becomes a new vault.",
+            Button::new("import-notion")
+                .small()
+                .label("Import…")
+                .on_click(cx.listener(|this, _, window, cx| this.import_notion(window, cx))),
+            cx,
+        );
         let obsidian = (!self.obsidian.is_empty()).then(|| {
             let all = self.obsidian.clone();
             let items = self.obsidian.iter().enumerate().map(|(i, p)| {
@@ -617,6 +683,7 @@ impl Render for Manager {
                             .p_4()
                             .child(create)
                             .child(open)
+                            .child(notion)
                             .children(obsidian),
                     ),
             )

@@ -11,6 +11,9 @@
 //!   must send `Authorization: Bearer <token>`).
 //! - `rustnotes search [--match-case] <vault> <query>`: Obsidian search syntax
 //!   (`tag:`, `line:(…)`, `[property:value]`, `/regex/`, …), read-only.
+//! - `rustnotes import notion <export.zip> <vault-folder>`: Notion's
+//!   "Markdown & CSV" export into a vault (a new `Notion` folder, or the root
+//!   of an empty vault; a folder that is not a vault yet becomes one).
 //! - `rustnotes recovery list --vault ...` / `recovery restore --vault ... --id <id>`:
 //!   the transaction journal in `.obsidian-mcp/transactions` (shared with obsidian-mcp).
 
@@ -22,6 +25,7 @@ const USAGE: &str = "usage:
   rustnotes index [--no-cache] <path-to-vault>
   rustnotes mcp --vault <id>=<absolute-path> [--vault ...] [--http <host:port>]
   rustnotes search [--match-case] <path-to-vault> <query>
+  rustnotes import notion <export.zip> <path-to-vault>
   rustnotes recovery list --vault <id>=<absolute-path> [...]
   rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
 
@@ -32,6 +36,9 @@ fn main() -> ExitCode {
         Some("index") if args.len() == 3 && args[1] == "--no-cache" => index(&args[2], false),
         Some("mcp" | "serve") => mcp(&args[1..]),
         Some("recovery") => recovery(&args[1..]),
+        Some("import") if args.len() == 4 && args[1] == "notion" => {
+            import_notion(&args[2], &args[3])
+        }
         Some("search") if args.len() == 3 => search_cmd(&args[1], &args[2], false),
         Some("search") if args.len() == 4 && args[1] == "--match-case" => {
             search_cmd(&args[2], &args[3], true)
@@ -48,6 +55,32 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn import_notion(zip: &str, folder: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(folder);
+    if !root.join(".obsidian").is_dir() {
+        std::fs::create_dir_all(root.join(".obsidian"))?;
+    }
+    let vault = vault::Vault::open(&root)?;
+    let app: serde_json::Value = std::fs::read_to_string(root.join(".obsidian/app.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let options = import::notion::Options {
+        markdown_links: app["useMarkdownLinks"].as_bool().unwrap_or(false),
+    };
+    let (base, report) = import::notion::import_into(std::path::Path::new(zip), &vault, options)?;
+    let place = if base.is_empty() {
+        "the vault's root".to_string()
+    } else {
+        format!("{base}/")
+    };
+    println!("Imported {} into {place}", report.summary());
+    for w in &report.warnings {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
 }
 
 /// Parses `--vault id=path` (or `--vault=id=path`) arguments.

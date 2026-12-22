@@ -33,6 +33,8 @@ const FILE: &[Entry] = &[
     Some(("Delete file", "app:delete-file")),
     Some(("File recovery…", "file-recovery:open")),
     None,
+    Some(("Import from Notion…", "rustnotes:import-notion")),
+    None,
     Some(("Close tab", "workspace:close")),
 ];
 

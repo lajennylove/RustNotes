@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RustNotes: a fast, native notes app for your Obsidian vaults</title>
-  <meta name="description" content="RustNotes is a fast, native notes app written in Rust. It opens Obsidian vaults unchanged: Live Preview, graph, canvas, bases, Dataview, math, Mermaid and Excalidraw. Free and open source (MIT).">
+  <meta name="description" content="RustNotes is a fast, native notes app written in Rust. It opens Obsidian vaults unchanged and imports Notion workspaces: Live Preview, graph, canvas, bases, Dataview, math, Mermaid and Excalidraw. Free and open source (MIT).">
   <meta property="og:title" content="RustNotes">
   <meta property="og:description" content="A fast, native notes app that opens your Obsidian vaults unchanged.">
   <meta property="og:image" content="images/live-preview.jpg">
@@ -32,7 +32,7 @@
   <div class="wrap">
     <img class="logo" src="images/logo.png" alt="RustNotes logo">
     <h1>Your vault, at <span>native speed</span>.</h1>
-    <p class="lead">RustNotes is a fast, native notes app written in Rust. It opens your Obsidian vaults exactly as they are: same Markdown files, same links, same <code>.obsidian</code> settings. You can switch back and forth whenever you like.</p>
+    <p class="lead">RustNotes is a fast, native notes app written in Rust. It opens your Obsidian vaults exactly as they are: same Markdown files, same links, same <code>.obsidian</code> settings. You can switch back and forth whenever you like. Coming from Notion? Import your workspace in one step.</p>
     <div class="actions">
       <a class="btn primary" href="#download">Download for free</a>
       <a class="btn" href="https://github.com/lajennylove/RustNotes">View on GitHub</a>
@@ -199,6 +199,20 @@
         <p>Embed a CSV file and it's drawn as a table where the embed is, and kept up to date when the file changes.</p>
       </div>
       <div class="shot"><img src="images/csv-embed.jpg" loading="lazy" alt="A note embedding a CSV file, drawn as a table in Live Preview"></div>
+    </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Import from Notion</h3>
+        <p>Export your Notion workspace as <em>Markdown &amp; CSV</em> and pick the zip in the vault manager, or in File ▸ Import from Notion…. You get a clean vault of plain Markdown files.</p>
+        <ul>
+          <li>Notion's ids removed from every name, and links between pages turned into <code>[[wikilinks]]</code></li>
+          <li>Database rows become notes with typed properties: dates, numbers, checkboxes, tags, relations</li>
+          <li>Each database becomes a base, a live table of its rows, and keeps its CSV</li>
+          <li>Callouts, images and attachments come along; nothing is uploaded anywhere</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/notion.jpg" loading="lazy" alt="A Notion database imported into RustNotes: a task note with typed properties and the database as a base table"></div>
     </div>
   </div>
 </section>

@@ -5,7 +5,8 @@
 <h1 align="center">RustNotes</h1>
 
 <p align="center">
-  A fast, native notes app in Rust that opens Obsidian vaults unchanged.<br>
+  A fast, native notes app in Rust that opens Obsidian vaults unchanged<br>
+  and imports Notion workspaces.<br>
   <a href="https://lajennylove.github.io/RustNotes/">Product page</a> ·
   <a href="https://github.com/lajennylove/RustNotes/releases">Downloads</a>
 </p>
@@ -87,9 +88,10 @@ crates/
   dql/        Dataview query language and the Tasks plugin's queries
   plugins/    WebAssembly plugin host (ABI in docs/PLUGINS.md)
   update/     auto-update: release feed, signature check, download, install
+  import/     importers: Notion's Markdown & CSV export to a vault
   app_core/   UI-independent app logic: documents, workspace, settings, Live Preview, reading view…
   app/        the GPUI desktop app (rustnotes-app)
-  cli/        the rustnotes CLI: index, search, mcp, recovery
+  cli/        the rustnotes CLI: index, search, mcp, recovery, import
   devtools/   synthetic vault generator, benchmarks, icon generator
 tests/fixtures/vaults/   sample vaults used by the tests
 third_party/             patched copies of upstream crates (see each NOTICE.md)
@@ -118,6 +120,7 @@ when you change how something works.
    cargo run -p app -- path/to/a/vault      # the desktop app
    cargo run -p rustnotes-cli -- index path/to/a/vault
    cargo run -p rustnotes-cli -- mcp --vault notes=/absolute/path/to/vault
+   cargo run -p rustnotes-cli -- import notion Export.zip path/to/vault
    ```
 
 Without a vault path, the app reopens the last vault or shows the vault

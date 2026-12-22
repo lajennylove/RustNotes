@@ -128,6 +128,21 @@ If the person used obsidian-mcp before, RustNotes offers the same twelve
 rather than run both. Its `.obsidian-mcp` folder in the vault stays: RustNotes
 uses the same journal.
 
+## Coming from Notion
+
+If the person's notes are in Notion, offer to import them. In Notion they
+choose Settings ▸ "Export all workspace content", format "Markdown & CSV",
+and download the zip (Notion may email the link). Then either:
+
+- in the app: the vault manager's "Import from Notion" (a new vault), or
+  ☰ ▸ File ▸ "Import from Notion…" in an open vault (a new `Notion` folder);
+- or from a terminal: `CMD import notion <export.zip> <vault folder>` (the
+  folder becomes a vault if it is not one; an empty vault gets the pages at
+  its root, any other a new `Notion` folder).
+
+It only creates new files. Page ids are removed from names, links become
+wikilinks, database rows get typed properties and each database a `.base`.
+
 ## Verify
 
 Restart the harness (most load MCP servers only at start), then call

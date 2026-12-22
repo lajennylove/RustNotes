@@ -30,7 +30,11 @@ if [[ "${1:-}" == "--universal" ]]; then
   for bin in rustnotes-app rustnotes; do
     lipo -create -output "target/release/$bin" \
       "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
-    lipo "target/release/$bin" -verify_arch arm64 x86_64
+    # `lipo -archs` (newer lipo refuses `-verify_arch` with two arches).
+    archs=$(lipo -archs "target/release/$bin")
+    for want in arm64 x86_64; do
+      case " $archs " in *" $want "*) ;; *) echo "$bin has no $want code: $archs" >&2; exit 1 ;; esac
+    done
   done
 else
   cargo build --release -p app -p rustnotes-cli

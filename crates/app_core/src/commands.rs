@@ -294,6 +294,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "rustnotes:import-notion",
+        name: "Import: Import from Notion…",
+        default_keys: &[],
+    },
+    Command {
         id: "rustnotes:about",
         name: "Help: About RustNotes",
         default_keys: &[],

@@ -12,6 +12,7 @@ mod drag;
 mod extensions;
 mod files;
 mod graphview;
+mod import;
 mod live_preview;
 mod math;
 mod media;
@@ -1066,6 +1067,7 @@ impl Shell {
             }
             "rustnotes:toggle-properties" => self.toggle_properties(cx),
             "rustnotes:about" => self.open_settings(shortcuts::Page::About, window, cx),
+            "rustnotes:import-notion" => self.import_notion(window, cx),
             "rustnotes:open-extensions" => {
                 self.open_settings(shortcuts::Page::Extensions, window, cx)
             }
