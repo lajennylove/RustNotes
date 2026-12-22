@@ -221,12 +221,6 @@ impl Shell {
                     .child(link("about-x", DEVELOPER_HANDLE, DEVELOPER_X.to_string()))
                     .child("and Claude"),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Not affiliated with or endorsed by Obsidian."),
-            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element()
     }
