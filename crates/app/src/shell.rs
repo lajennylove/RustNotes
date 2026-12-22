@@ -281,6 +281,7 @@ pub struct Shell {
     /// WebAssembly plugins from the plugins folder.
     /// Images plugins show above notes, by note path.
     header_cache: plugins::HeaderCache,
+    theme_preview: theme::Preview,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -439,6 +440,7 @@ impl Shell {
             stacks: HashMap::new(),
             shortcuts: None,
             header_cache: Default::default(),
+            theme_preview: Default::default(),
             notes,
             _subscriptions: subscriptions,
         };
@@ -1022,12 +1024,14 @@ impl Shell {
                 }
                 "arrowdown" if plain => {
                     self.selected = (self.selected + 1).min(self.picks.len().saturating_sub(1));
+                    self.preview_selected_theme(cx);
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
                 "arrowup" if plain => {
                     self.selected = self.selected.saturating_sub(1);
+                    self.preview_selected_theme(cx);
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -1114,6 +1118,9 @@ impl Shell {
 
     fn hide_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
+        // Closing the theme picker without a choice goes back to the saved
+        // theme.
+        self.end_theme_preview(cx);
         self.focus_active_editor(window, cx);
         cx.notify();
     }
@@ -1146,7 +1153,18 @@ impl Shell {
             Some(Overlay::Menu { .. }) => self.picks.clone(),
             Some(Overlay::MoveTo { from }) => self.folder_picks(from, &query),
             Some(Overlay::Template) => self.template_picks(&query),
-            Some(Overlay::Theme) => self.theme_picks(&query, cx),
+            Some(Overlay::Theme) => {
+                let picks = self.theme_picks(&query, cx);
+                // Start on the current theme, so opening previews nothing.
+                if query.trim().is_empty() {
+                    let current = theme::saved_theme();
+                    self.selected = picks
+                        .iter()
+                        .position(|(_, p)| matches!(p, Pick::Theme(n) if *n == current))
+                        .unwrap_or(0);
+                }
+                picks
+            }
             Some(Overlay::Recovery { path }) => {
                 let q = query.to_lowercase();
                 self.recovery_picks(path)
@@ -1227,6 +1245,7 @@ impl Shell {
                 picks
             }
         };
+        self.preview_selected_theme(cx);
         cx.notify();
     }
 
@@ -1806,6 +1825,16 @@ impl Shell {
                 .rounded_sm()
                 .when(i == self.selected, |d| d.bg(theme.accent))
                 .hover(|d| d.bg(theme.secondary_hover))
+                // Hovering a theme previews it, like moving there with the keys.
+                .when(matches!(kind, Overlay::Theme), |d| {
+                    d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered && this.selected != i {
+                            this.selected = i;
+                            this.preview_selected_theme(cx);
+                            cx.notify();
+                        }
+                    }))
+                })
                 .child(label.clone())
                 .on_mouse_down(
                     MouseButton::Left,

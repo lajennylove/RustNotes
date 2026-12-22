@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme as _, Theme, ThemeConfig, ThemeRegistry, ThemeS
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// The reading view's highlight colour, as CSS, for `app_core::reading`.
 static MARK: Mutex<String> = Mutex::new(String::new());
@@ -182,6 +183,15 @@ pub(super) fn apply(name: Option<&str>, cx: &mut App) -> bool {
     config.is_some()
 }
 
+/// A theme shown but not chosen (see [`Shell::preview_theme`]).
+#[derive(Default)]
+pub(super) struct Preview {
+    /// The theme shown (`None` inside: following the system), if previewing.
+    shown: Option<Option<String>>,
+    /// Bumped by every preview change; a delayed end checks it.
+    generation: u64,
+}
+
 impl Shell {
     /// Imports the vault's Obsidian themes on the background executor and
     /// registers them; re-applies the saved choice if it is one of them.
@@ -260,7 +270,66 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows a theme without saving it (the theme picker's selection, a
+    /// hovered menu entry). Ended by [`Shell::end_theme_preview`] or a
+    /// choice.
+    pub(super) fn preview_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.theme_preview.generation += 1;
+        if self.theme_preview.shown.as_ref() == Some(&name) {
+            return;
+        }
+        let same_as_saved = self.theme_preview.shown.is_none() && name == saved_theme();
+        if !same_as_saved {
+            apply(name.as_deref(), cx);
+            self.restyle_all(cx);
+        }
+        self.theme_preview.shown = Some(name);
+    }
+
+    /// Previews the theme picker's selected entry, if the picker is open.
+    pub(super) fn preview_selected_theme(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Some(Overlay::Theme)) {
+            return;
+        }
+        if let Some((_, Pick::Theme(name))) = self.picks.get(self.selected).cloned() {
+            self.preview_theme(name, cx);
+        }
+    }
+
+    /// Puts the saved theme back after a preview.
+    pub(super) fn end_theme_preview(&mut self, cx: &mut Context<Self>) {
+        self.theme_preview.generation += 1;
+        if let Some(shown) = self.theme_preview.shown.take() {
+            let saved = saved_theme();
+            if shown != saved {
+                apply(saved.as_deref(), cx);
+                self.restyle_all(cx);
+            }
+        }
+    }
+
+    /// Ends the preview shortly unless another entry is previewed first, so
+    /// moving the pointer from one menu entry to the next does not flash
+    /// the saved theme in between.
+    pub(super) fn end_theme_preview_soon(&mut self, cx: &mut Context<Self>) {
+        self.theme_preview.generation += 1;
+        let generation = self.theme_preview.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.theme_preview.generation == generation {
+                    this.end_theme_preview(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn choose_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        // A choice ends any preview: the chosen theme is applied below.
+        self.theme_preview = Preview::default();
         let found = apply(name.as_deref(), cx);
         // Following the system is a choice too: saved, so the default does
         // not come back.

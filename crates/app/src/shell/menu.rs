@@ -5,7 +5,10 @@
 //! to the items, from `.obsidian/hotkeys.json` and the defaults.
 
 use super::{Shell, Side};
-use gpui::{AnyElement, Context, IntoElement, WeakEntity, Window};
+use gpui::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+};
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -248,16 +251,46 @@ fn preferences_menu(
         names.push((name.clone(), Some(name)));
     }
     let palette = shell.clone();
-    menu.submenu("Theme", window, cx, move |mut menu, _, _| {
-        for (label, name) in names.clone() {
-            let shell = shell.clone();
+    menu.submenu("Theme", window, cx, move |mut menu, _, cx| {
+        // A menu closed while an entry is hovered sends no hover end: put
+        // the saved theme back when it goes (a choice has ended the preview
+        // already).
+        let released = shell.clone();
+        cx.on_release(move |_, cx| {
+            let _ = released.update(cx, |shell, cx| shell.end_theme_preview(cx));
+        })
+        .detach();
+        for (i, (label, name)) in names.clone().into_iter().enumerate() {
             let checked = name == current;
-            menu = menu.item(PopupMenuItem::new(mark(checked, &label)).on_click(
-                move |_, _, cx| {
-                    let name = name.clone();
-                    let _ = shell.update(cx, |shell, cx| shell.choose_theme(name, cx));
-                },
-            ));
+            let text = mark(checked, &label);
+            // Hovering an entry previews its theme; leaving the entries puts
+            // the saved theme back unless one is clicked.
+            let hover_shell = shell.clone();
+            let hover_name = name.clone();
+            let row = PopupMenuItem::element(move |_, _| {
+                let shell = hover_shell.clone();
+                let name = hover_name.clone();
+                div()
+                    .id(("theme-entry", i))
+                    .w_full()
+                    .child(text.clone())
+                    .on_hover(move |hovered: &bool, _, cx| {
+                        let name = name.clone();
+                        let hovered = *hovered;
+                        let _ = shell.update(cx, |shell, cx| {
+                            if hovered {
+                                shell.preview_theme(name, cx);
+                            } else {
+                                shell.end_theme_preview_soon(cx);
+                            }
+                        });
+                    })
+            });
+            let shell = shell.clone();
+            menu = menu.item(row.on_click(move |_, _, cx| {
+                let name = name.clone();
+                let _ = shell.update(cx, |shell, cx| shell.choose_theme(name, cx));
+            }));
         }
         menu
     })
