@@ -21,10 +21,10 @@ use std::path::PathBuf;
 pub(super) struct PluginManager {
     installed: Vec<plugins::Installed>,
     /// A checked plugin waiting for the user to confirm the install.
-    pending: Option<plugins::Package>,
-    message: Option<(SharedString, bool)>,
+    pub(super) pending: Option<plugins::Package>,
+    pub(super) message: Option<(SharedString, bool)>,
     /// The folder of the plugin whose Remove was clicked once.
-    confirm_remove: Option<PathBuf>,
+    pub(super) confirm_remove: Option<PathBuf>,
 }
 
 impl PluginManager {
@@ -54,7 +54,7 @@ impl Shell {
 
     /// Picks a plugin folder or `.zip`, checks it on the background
     /// executor and asks to confirm.
-    fn pick_plugin(&mut self, zip: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_plugin(&mut self, zip: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: zip,
             directories: !zip,
@@ -97,7 +97,7 @@ impl Shell {
         .detach();
     }
 
-    fn install_pending(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn install_pending(&mut self, cx: &mut Context<Self>) {
         let Some(package) = self.manager().and_then(|m| m.pending.take()) else {
             return;
         };
@@ -123,7 +123,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn set_plugin_enabled(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_plugin_enabled(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
         if let Err(e) =
             crate::windows::update_settings(|s: &mut Settings| s.set_plugin_enabled(&id, on))
         {
@@ -133,7 +133,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn remove_plugin(&mut self, dir: PathBuf, name: String, cx: &mut Context<Self>) {
+    pub(super) fn remove_plugin(&mut self, dir: PathBuf, name: String, cx: &mut Context<Self>) {
         let Some(m) = self.manager() else {
             return;
         };

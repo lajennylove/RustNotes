@@ -1,12 +1,14 @@
 //! The main window: file explorer, search pane, panes with tabs, editors,
 //! quick switcher, command palette and status bar.
 
+mod about;
 mod attach;
 mod bases;
 mod bookmarks;
 mod calendar;
 mod canvas;
 mod drag;
+mod extensions;
 mod files;
 mod graphview;
 mod live_preview;
@@ -986,6 +988,10 @@ impl Shell {
             "rustnotes:open-plugins-folder" => self.open_plugins_folder(cx),
             "rustnotes:open-theme-settings" => {
                 self.open_settings(shortcuts::Page::Themes, window, cx)
+            }
+            "rustnotes:about" => self.open_settings(shortcuts::Page::About, window, cx),
+            "rustnotes:open-extensions" => {
+                self.open_settings(shortcuts::Page::Extensions, window, cx)
             }
             "rustnotes:open-plugin-settings" => {
                 self.open_settings(shortcuts::Page::Plugins, window, cx)

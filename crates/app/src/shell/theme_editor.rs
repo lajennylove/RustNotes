@@ -27,7 +27,7 @@ pub(super) struct ThemeEditor {
     selected: Option<String>,
     name: Entity<InputState>,
     pickers: Vec<(&'static str, Entity<ColorPickerState>)>,
-    message: Option<(SharedString, bool)>,
+    pub(super) message: Option<(SharedString, bool)>,
     confirm_delete: bool,
     save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -231,7 +231,7 @@ impl Shell {
 
     /// The palette of any theme: its own, a built-in one's, or one read
     /// back from its colours.
-    fn palette_of(&self, name: &str, cx: &gpui::App) -> Option<Palette> {
+    pub(super) fn palette_of(&self, name: &str, cx: &gpui::App) -> Option<Palette> {
         if let Some(t) = UserThemes::get(cx).editable(name) {
             return t.palette.clone();
         }
@@ -251,7 +251,12 @@ impl Shell {
 
     /// A new editable theme, a copy of `from` (the current theme if
     /// `None`), applied and shown in the editor.
-    fn new_theme(&mut self, from: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_theme(
+        &mut self,
+        from: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let from = from.unwrap_or_else(|| cx.theme().theme_name().to_string());
         let Some(palette) = self.palette_of(&from, cx) else {
             return;
@@ -303,7 +308,7 @@ impl Shell {
         self.select_theme_for_editing(Some(current), window, cx);
     }
 
-    fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,

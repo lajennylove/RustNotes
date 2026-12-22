@@ -289,6 +289,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "rustnotes:about",
+        name: "Help: About RustNotes",
+        default_keys: &[],
+    },
+    Command {
+        id: "rustnotes:open-extensions",
+        name: "Extensions: Browse themes and plugins",
+        default_keys: &[(&["Mod", "Shift"], "X")],
+    },
+    Command {
         id: "rustnotes:open-plugin-settings",
         name: "Plugins: Install and manage plugins",
         default_keys: &[],

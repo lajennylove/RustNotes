@@ -178,6 +178,8 @@ const HELP: &[Entry] = &[
     None,
     Some(("Check for updates…", "rustnotes:check-for-updates")),
     Some(("Crash reports…", "rustnotes:open-crash-reports")),
+    None,
+    Some(("About RustNotes", "rustnotes:about")),
 ];
 
 fn command_item(
@@ -299,6 +301,14 @@ fn preferences_menu(
         move |_, window, cx| {
             let _ = palette.update(cx, |shell, cx| {
                 shell.run_command("app:open-settings", window, cx)
+            });
+        }
+    }))
+    .item(PopupMenuItem::new("Extensions…").on_click({
+        let palette = palette.clone();
+        move |_, window, cx| {
+            let _ = palette.update(cx, |shell, cx| {
+                shell.run_command("rustnotes:open-extensions", window, cx)
             });
         }
     }))

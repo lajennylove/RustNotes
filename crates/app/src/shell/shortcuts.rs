@@ -1,5 +1,6 @@
-//! The Settings window: Hotkeys (here), Themes (`theme_editor.rs`) and
-//! Plugins (`plugin_manager.rs`), one tab each.
+//! The Settings window: Hotkeys (here), Extensions (`extensions.rs`),
+//! Themes (`theme_editor.rs`), Plugins (`plugin_manager.rs`) and About
+//! (`about.rs`), one tab each.
 //!
 //! Settings — Hotkeys (`app:open-settings`, Mod+,): every command with its
 //! hotkeys; remove one (×), record a new one (+, then press the keys) or
@@ -28,14 +29,17 @@ const FILE: &str = "hotkeys.json";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Hotkeys,
+    Extensions,
     Themes,
     Plugins,
+    About,
 }
 
 pub(super) struct Shortcuts {
     pub(super) page: Page,
     pub(super) themes: super::theme_editor::ThemeEditor,
     pub(super) plugins: super::plugin_manager::PluginManager,
+    pub(super) extensions: super::extensions::Extensions,
     filter: Entity<InputState>,
     /// The command whose new hotkey is being recorded.
     recording: Option<&'static str>,
@@ -62,11 +66,13 @@ impl Shell {
                 cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands or keys…"));
             let sub = cx.subscribe_in(&filter, window, |_, _, _: &InputEvent, _, cx| cx.notify());
             let themes = super::theme_editor::ThemeEditor::new(window, cx);
+            let extensions = super::extensions::Extensions::new(window, cx);
             self.overlay = None;
             self.shortcuts = Some(Shortcuts {
                 page,
                 themes,
                 plugins: super::plugin_manager::PluginManager::new(),
+                extensions,
                 filter,
                 recording: None,
                 message: None,
@@ -83,6 +89,9 @@ impl Shell {
             if page == Page::Hotkeys {
                 let filter = s.filter.clone();
                 filter.update(cx, |input, cx| input.focus(window, cx));
+            } else if page == Page::Extensions {
+                let search = s.extensions.search.clone();
+                search.update(cx, |input, cx| input.focus(window, cx));
             } else {
                 // Keys (Esc) still reach the window while no input has focus.
                 self.focus.focus(window, cx);
@@ -92,6 +101,8 @@ impl Shell {
     }
 
     fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A theme hovered on the Extensions page is only a preview.
+        self.end_theme_preview(cx);
         self.shortcuts = None;
         self.focus_active_editor(window, cx);
         cx.notify();
@@ -198,6 +209,14 @@ impl Shell {
         };
         match state.page {
             Page::Hotkeys => {}
+            Page::About => {
+                let body = self.render_about(cx);
+                return self.render_settings_frame(Page::About, body, cx);
+            }
+            Page::Extensions => {
+                let body = self.render_extensions(cx);
+                return self.render_settings_frame(Page::Extensions, body, cx);
+            }
             Page::Themes => {
                 let body = self.render_theme_editor(cx);
                 return self.render_settings_frame(Page::Themes, body, cx);
@@ -466,8 +485,10 @@ impl Shell {
                                     .child("Settings"),
                             )
                             .child(tab(Page::Hotkeys, "Hotkeys"))
+                            .child(tab(Page::Extensions, "Extensions"))
                             .child(tab(Page::Themes, "Themes"))
                             .child(tab(Page::Plugins, "Plugins"))
+                            .child(tab(Page::About, "About"))
                             .child(div().flex_1())
                             .child(
                                 div()
