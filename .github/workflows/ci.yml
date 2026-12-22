@@ -31,6 +31,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: macOS text rendering is compiled in
+        if: runner.os == 'macOS'
+        run: |
+          cargo tree -p app -e features -i gpui_platform_apple | grep -q 'gpui_platform_apple feature "font-kit"' \
+            || { echo "gpui_platform_apple is built without font-kit: the app would draw no text"; exit 1; }
 
   # Benchmarks the pull request against its base on the same runner and fails
   # on a regression of more than 10% (and 1 ms). Results go to the job summary.

@@ -46,8 +46,10 @@ vault.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 
+# Without `font-kit` the macOS backend uses a text system that draws nothing
+# (no text, no icons); ci.yml checks it stays on.
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 
 [build-dependencies]
 # Embeds the icon in the Windows exe (MIT); the version gpui already uses.
