@@ -18,7 +18,10 @@ bases.workspace = true
 dql.workspace = true
 plugins.workspace = true
 graph.workspace = true
-gpui-component = { version = "=1.0.0", features = ["tree-sitter-markdown"] }
+# Every tree-sitter grammar gpui-component offers, so code blocks are
+# coloured in the reading view and Live Preview (all MIT or Apache-2.0;
+# tree-sitter-graphql declares none in Cargo.toml but ships an MIT LICENSE).
+gpui-component = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 # The patched copy in third_party/gpui-base (inline tokens in the editor).
 gpui-base = "=1.0.0"
 # Image sizes from file headers (Live Preview reserves their rows).
