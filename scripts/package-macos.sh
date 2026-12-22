@@ -30,7 +30,7 @@ if [[ "${1:-}" == "--universal" ]]; then
   for bin in rustnotes-app rustnotes; do
     lipo -create -output "target/release/$bin" \
       "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
-    lipo -verify_arch "target/release/$bin" arm64 x86_64
+    lipo "target/release/$bin" -verify_arch arm64 x86_64
   done
 else
   cargo build --release -p app -p rustnotes-cli
