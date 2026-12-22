@@ -19,6 +19,7 @@
     <div class="nav-links">
       <a href="#features">Features</a>
       <a href="#knowledge">Knowledge tools</a>
+      <a href="#plugins">Plugins</a>
       <a href="#themes">Themes</a>
       <a href="#more">Everything else</a>
       <a href="#mcp">MCP</a>
@@ -243,6 +244,36 @@
   </div>
 </section>
 
+<section id="plugins">
+  <div class="wrap">
+    <div class="eyebrow">Plugins</div>
+    <h2>The plugins you rely on, built in.</h2>
+    <p class="intro">Obsidian's most popular community plugins keep working because RustNotes reads what they write into your notes. Nothing to install, and nothing that slows the app down.</p>
+
+    <div class="feature">
+      <div class="text">
+        <h3>Banners</h3>
+        <p>Give a note a cover. Set its <code>banner</code> property to an image, as the Banners plugin does, and it is shown across the whole top of the note in the reading view and in Live Preview.</p>
+        <ul>
+          <li><code>banner_x</code> and <code>banner_y</code> choose the part of the image that stays in view</li>
+          <li>The banner scrolls away with the note, and comes back when you scroll to the top</li>
+          <li>Notes from Obsidian with banners look the same, with no plugin to install</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/banners.jpg" loading="lazy" alt="A note with a full-width astronaut banner across its top"></div>
+    </div>
+
+    <div class="grid">
+      <div class="card"><h3>📊 Dataview and Tasks</h3><p>DQL queries, inline <code>=</code> expressions and Tasks queries run natively, and results tick tasks in their own notes.</p></div>
+      <div class="card"><h3>✏️ Excalidraw</h3><p>Drawings from the Excalidraw plugin show as clean vector images, in their own files and wherever they are embedded.</p></div>
+      <div class="card"><h3>🧾 Templater</h3><p>A Templater-lite for templates and new notes: <code>tp.date</code>, <code>tp.file</code>, <code>tp.frontmatter</code> and whitespace control.</p></div>
+      <div class="card"><h3>📅 Calendar</h3><p>A month view of your daily notes in the sidebar. Click a day to open it, or to create it.</p></div>
+      <div class="card"><h3>🖼️ Cover image</h3><p>A bundled plugin that shows the image in a note's <code>cover</code> property above the note. Install it from the Extensions page.</p></div>
+      <div class="card"><h3>🧩 Your own plugins</h3><p>Write plugins in any language that compiles to WebAssembly. They run sandboxed, with limits on time and memory, show their permissions before you install them, and never touch your files directly.</p></div>
+    </div>
+  </div>
+</section>
+
 <section id="themes">
   <div class="wrap">
     <div class="eyebrow">Themes</div>
@@ -274,10 +305,8 @@
       <div class="card"><h3>🔎 Search</h3><p>Obsidian's search syntax: <code>tag:</code>, <code>path:</code>, <code>line:</code>, <code>section:</code>, <code>task:</code>, <code>[property:value]</code> and regular expressions, run in parallel.</p></div>
       <div class="card"><h3>🔗 Links that follow</h3><p>Rename or move a note or folder, and every link to it is updated. Backlinks, unlinked mentions and outgoing links sit in the sidebar.</p></div>
       <div class="card"><h3>⌨️ Quick switcher and palette</h3><p>Fuzzy-find any note, run any command, and set your own hotkeys. They're saved in Obsidian's own <code>hotkeys.json</code>.</p></div>
-      <div class="card"><h3>🌌 Note banners</h3><p>Notes with a <code>banner</code> image, as the Banners plugin writes it, show it across the top, cropped around <code>banner_x</code>/<code>banner_y</code>. It scrolls away with the note.</p></div>
       <div class="card"><h3>🏷️ Tags, outline, bookmarks</h3><p>A nested tag tree, an outline of the current note, and bookmarks shared with Obsidian.</p></div>
       <div class="card"><h3>🤖 Built-in MCP server</h3><p>AI assistants can read, search and edit your vault through the same twelve tools as obsidian-mcp, plus Dataview, Bases and backlink queries. Every change goes into a journal and can be undone.</p></div>
-      <div class="card"><h3>🧩 WebAssembly plugins</h3><p>Install, switch off and remove plugins in Settings ▸ Plugins; each shows what it may do before it is installed. They run sandboxed with limits on time and memory, and never touch your files directly. Comes with Cover image: a note's <code>cover</code> property shown above it.</p></div>
       <div class="card"><h3>🧾 Templates</h3><p>Core templates plus a Templater-lite: <code>tp.date</code>, <code>tp.file</code>, <code>tp.frontmatter</code>, and the whitespace control you're used to.</p></div>
       <div class="card"><h3>🛟 File recovery</h3><p>Local snapshots of every note, kept for 7 days outside the vault. Restore one as a single undo step.</p></div>
       <div class="card"><h3>🌐 Network shares</h3><p>Vaults on SMB shares and mapped drives work too: the window opens at once with a loading bar while a sleeping share wakes up, listing runs in parallel, and changes are picked up even where file watching isn't reliable.</p></div>
