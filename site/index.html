@@ -21,6 +21,7 @@
       <a href="#knowledge">Knowledge tools</a>
       <a href="#themes">Themes</a>
       <a href="#more">Everything else</a>
+      <a href="#mcp">MCP</a>
       <a href="#download">Download</a>
       <a href="https://github.com/lajennylove/RustNotes">GitHub</a>
     </div>
@@ -222,6 +223,24 @@
       <div class="card"><h3>🔄 Auto-update</h3><p>RustNotes checks for new versions once a day. Updates are signed and checked before they install, and you can turn checks off.</p></div>
       <div class="card"><h3>🐞 Crash reports you control</h3><p>If the app crashes, it asks before sending anything. You review the report as a GitHub issue first; your home and vault folder paths are left out.</p></div>
     </div>
+  </div>
+</section>
+
+<section id="mcp">
+  <div class="wrap">
+    <div class="eyebrow">For AI assistants</div>
+    <h2>Connect Claude, Cursor or OpenCode to your vault.</h2>
+    <p class="intro">The installers include <code>rustnotes</code>, a command-line tool with a built-in MCP server. It offers obsidian-mcp's twelve tools with the same names, plus Dataview, Bases and backlink queries. Every change goes into a journal, so <code>rustnotes recovery</code> can undo it. The app doesn't need to be open.</p>
+    <div class="grid">
+      <div class="card"><h3>1. Find the command</h3><p>Windows: <code>C:\Program Files\RustNotes\rustnotes.exe</code><br>macOS: <code>/Applications/RustNotes.app/Contents/MacOS/rustnotes</code><br>Linux: <code>/usr/bin/rustnotes</code> (from the .deb)</p></div>
+      <div class="card"><h3>2. Add it to your client</h3><p>Claude Desktop, Cursor and others take an <code>mcpServers</code> entry:</p><pre><code>"rustnotes": {
+  "command": "&lt;the command&gt;",
+  "args": ["mcp", "--vault",
+           "notes=/path/to/vault"]
+}</code></pre><p>Claude Code: <code>claude mcp add rustnotes -- &lt;the command&gt; mcp --vault notes=/path/to/vault</code></p></div>
+      <div class="card"><h3>3. Or serve it over HTTP</h3><p><code>rustnotes mcp --vault notes=/path/to/vault --http 127.0.0.1:9720</code>, then use the URL <code>http://127.0.0.1:9720/mcp</code>. Only clients on the same machine can connect unless you set <code>RUSTNOTES_MCP_TOKEN</code>.</p></div>
+    </div>
+    <p class="intro" style="margin-top:20px">Each AI app has its own config file, so add RustNotes to every app you use. The <a href="https://github.com/lajennylove/RustNotes#using-rustnotes-with-ai-assistants-mcp">README</a> has complete examples, including OpenCode.</p>
   </div>
 </section>
 

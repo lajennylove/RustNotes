@@ -105,6 +105,104 @@ when you change how something works.
 Without a vault path, the app reopens the last vault or shows the vault
 manager. Try it on a copy of a vault, or on `tests/fixtures/vaults/basic`.
 
+## Using RustNotes with AI assistants (MCP)
+
+The installers include `rustnotes`, a command-line tool with a built-in
+[MCP](https://modelcontextprotocol.io) server. It lets AI assistants read,
+search and edit your vault, and works whether or not the app is open.
+
+**Tools.** The server offers obsidian-mcp@2's twelve `obsidian_*` tools, with
+the same names and arguments, so it can replace obsidian-mcp directly. It adds:
+
+- `rustnotes_query_dataview`, for Dataview queries;
+- `rustnotes_query_base`, for Bases;
+- `rustnotes_backlinks`, for backlinks.
+
+**Undo.** Every change is recorded in a journal in the vault's
+`.obsidian-mcp/` folder, the same journal obsidian-mcp uses.
+`rustnotes recovery list` shows the changes and `rustnotes recovery restore`
+undoes one.
+
+**Where the `rustnotes` command is:**
+
+| System | Path |
+|---|---|
+| Windows | `C:\Program Files\RustNotes\rustnotes.exe` |
+| macOS | `/Applications/RustNotes.app/Contents/MacOS/rustnotes` |
+| Linux (`.deb`) | `/usr/bin/rustnotes` |
+| Linux (AppImage) | The AppImage starts only the app. Use the `.deb`, or run the AppImage with `--appimage-extract` and use `squashfs-root/usr/bin/rustnotes`. |
+
+Give each vault a short id and its absolute path: `--vault notes=/path/to/vault`.
+Repeat `--vault` to serve several vaults. The vault's folder must contain
+`.obsidian`.
+
+**Claude Desktop, Cursor and other clients with an `mcpServers` file**
+(macOS example):
+
+```json
+{
+  "mcpServers": {
+    "rustnotes": {
+      "command": "/Applications/RustNotes.app/Contents/MacOS/rustnotes",
+      "args": ["mcp", "--vault", "notes=/Users/me/Documents/Notes"]
+    }
+  }
+}
+```
+
+On Windows use `"command": "C:\\Program Files\\RustNotes\\rustnotes.exe"` and
+a path such as `"notes=C:\\Users\\me\\Documents\\Notes"`. Restart the client
+after editing its config.
+
+**Claude Code:**
+
+```sh
+claude mcp add rustnotes -- /Applications/RustNotes.app/Contents/MacOS/rustnotes mcp --vault notes=/Users/me/Documents/Notes
+```
+
+**OpenCode** (`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+{
+  "mcp": {
+    "rustnotes": {
+      "type": "local",
+      "command": ["/Applications/RustNotes.app/Contents/MacOS/rustnotes", "mcp", "--vault", "notes=/Users/me/Documents/Notes"]
+    }
+  }
+}
+```
+
+**Over HTTP.** For clients that connect to a URL, or to share one server
+between several clients, run:
+
+```sh
+rustnotes mcp --vault notes=/path/to/vault --http 127.0.0.1:9720
+```
+
+Then point the client at `http://127.0.0.1:9720/mcp`. The server sends
+Streamable HTTP with JSON responses.
+
+**HTTP access rules:**
+
+- Without a token, only clients on the same machine (loopback) can connect.
+- To allow other machines, set `RUSTNOTES_MCP_TOKEN` and bind to another
+  address. Clients must then send `Authorization: Bearer <token>`.
+
+To keep the server running, start it at login with launchd (macOS), a
+systemd user service (Linux) or Task Scheduler (Windows).
+
+**If the client lists no RustNotes tools:**
+
+- **Is the server registered with this client?** Each AI app has its own
+  config file. Setting up Claude Desktop doesn't set up OpenCode or Claude
+  Code.
+- **Does the server start?** Run the command from a terminal. It prints
+  `rustnotes mcp: vault 'notes': watching true…` on stderr once the vault is
+  listed.
+- **Is the vault large, or in iCloud?** Listing it can take a while on first
+  start. With `--http`, the port opens only after that.
+
 ## Checks
 
 CI runs these on Windows, macOS and Linux for every push and pull request:
