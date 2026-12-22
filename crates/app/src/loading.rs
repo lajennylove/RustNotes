@@ -60,8 +60,13 @@ impl VaultWindow {
 
     /// Closes this window and shows the vault manager instead.
     fn give_up(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        windows::open_manager(message, cx);
-        window.remove_window();
+        let shown = windows::open_manager_task(message, cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            shown.await;
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
     }
 
     fn render_loading(&self, started: Instant, cx: &mut Context<Self>) -> impl IntoElement {

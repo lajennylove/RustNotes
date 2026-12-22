@@ -323,8 +323,13 @@ impl Manager {
                 .when(!exists, |d| d.child(badge("not found", theme.red)))
                 .into_any_element()
         };
-        let (p_open, p_rename, p_show, p_remove) =
-            (path.clone(), path.clone(), path.clone(), path.clone());
+        let (p_open, p_button, p_rename, p_show, p_remove) = (
+            path.clone(),
+            path.clone(),
+            path.clone(),
+            path.clone(),
+            path.clone(),
+        );
         div()
             .id(("vault", index))
             .flex()
@@ -391,6 +396,19 @@ impl Manager {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.remove(&p_remove.clone(), cx)
+                        })),
+                )
+                // The row opens on click too; the button says so.
+                .child(
+                    Button::new(("vault-open", index))
+                        .primary()
+                        .xsmall()
+                        .label(if open { "Switch to" } else { "Open" })
+                        .tooltip("Open this vault in RustNotes")
+                        .disabled(!exists)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open(p_button.clone(), window, cx)
                         })),
                 )
             })

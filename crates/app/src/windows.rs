@@ -122,6 +122,12 @@ pub fn open_vault(path: &Path, cx: &mut App) -> Result<Task<()>, String> {
 /// Shows the vault manager, bringing it forward if it is open, with an
 /// optional message (such as why a vault could not open).
 pub fn open_manager(message: Option<String>, cx: &mut App) {
+    open_manager_task(message, cx).detach();
+}
+
+/// [`open_manager`], finishing once the manager's window is there (close
+/// another window only then: with no window left, Windows quits the app).
+pub fn open_manager_task(message: Option<String>, cx: &mut App) -> Task<()> {
     if let Some(window) = cx.global::<Open>().manager {
         let shown = window
             .update(cx, |root, window, cx| {
@@ -134,7 +140,7 @@ pub fn open_manager(message: Option<String>, cx: &mut App) {
             })
             .is_ok();
         if shown {
-            return;
+            return Task::ready(());
         }
     }
     let bounds = Bounds::centered(None, size(px(880.), px(560.)), cx);
@@ -151,5 +157,4 @@ pub fn open_manager(message: Option<String>, cx: &mut App) {
             eprintln!("cannot open the vault manager: {e}");
         }
     })
-    .detach();
 }

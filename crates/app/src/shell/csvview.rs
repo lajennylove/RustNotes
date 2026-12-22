@@ -7,6 +7,7 @@
 
 use super::Shell;
 use app_core::csv::{self, Table};
+use gpui::App;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Subscription,
@@ -16,8 +17,11 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable as _, Sizable as _};
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -483,5 +487,72 @@ impl Shell {
             )
             .children(cells)
             .into_any_element()
+    }
+}
+
+/// Embedded tables for Live Preview, keyed by file and vault generation:
+/// `None` while the file is read in the background, then the rows shown
+/// (`None` if it could not be read).
+type Previews = HashMap<(PathBuf, u64), Option<Option<Arc<Vec<Vec<String>>>>>>;
+static PREVIEWS: LazyLock<Mutex<Previews>> = LazyLock::new(Default::default);
+static FINISHED: AtomicU64 = AtomicU64::new(0);
+
+/// Changes whenever a background read finishes (editors waiting redraw).
+pub(super) fn finished() -> u64 {
+    FINISHED.load(Ordering::Relaxed)
+}
+
+/// The rows of an embedded table for the editor: `Ok(None)` while it is
+/// read, `Err` when it cannot be shown.
+#[allow(clippy::type_complexity)]
+pub(super) fn preview_for_editor(
+    path: &Path,
+    generation: u64,
+    cx: &mut App,
+) -> Result<Option<Arc<Vec<Vec<String>>>>, ()> {
+    let key = (path.to_path_buf(), generation);
+    let known = {
+        let mut previews = PREVIEWS.lock().unwrap();
+        let known = previews.get(&key).cloned();
+        if known.is_none() {
+            previews.retain(|(_, g), _| *g == generation);
+            previews.insert(key.clone(), None);
+        }
+        known
+    };
+    match known {
+        Some(Some(Some(rows))) => Ok(Some(rows)),
+        Some(Some(None)) => Err(()),
+        Some(None) => Ok(None),
+        None => {
+            let file = key.0.clone();
+            let task = cx.background_spawn(async move {
+                let bytes = std::fs::read(&file).ok()?;
+                if bytes.len() > MAX_BYTES {
+                    return None;
+                }
+                let text = String::from_utf8(bytes).ok()?;
+                let name = file.to_string_lossy();
+                let (mut rows, total) = csv::preview(&name, &text, csv::EMBED_ROWS);
+                if rows.is_empty() {
+                    return None;
+                }
+                if total > rows.len() {
+                    let mut more = vec![String::new(); rows[0].len()];
+                    more[0] = format!("… {} more rows", total - rows.len());
+                    rows.push(more);
+                }
+                Some(Arc::new(rows))
+            });
+            cx.spawn(async move |cx| {
+                // `None`: not readable, so it stays a link.
+                let rows = task.await;
+                PREVIEWS.lock().unwrap().insert(key, Some(rows));
+                FINISHED.fetch_add(1, Ordering::Relaxed);
+                cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
+            Ok(None)
+        }
     }
 }

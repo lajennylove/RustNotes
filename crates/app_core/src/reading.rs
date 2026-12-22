@@ -466,6 +466,15 @@ fn link_markdown(
         let title = format!("**[{name}](<{}>)**", file_url(&path, None));
         return format!("{title}\n\n{}", base(&yaml, sub, source).trim_end());
     }
+    if crate::csv::is_csv(&lower)
+        && alone_on_line(text, link)
+        && let Some(data) = (cx.load)(&path)
+    {
+        let name = escape(resolve::basename(&path));
+        let title = format!("**[{name}](<{}>)**", file_url(&path, None));
+        let table = crate::csv::markdown(&path, &data, escape);
+        return format!("{title}\n\n{table}");
+    }
     if !lower.ends_with(".md") {
         // A PDF, audio or video file alone on its line: the app draws it
         // (pages, a player, a card) from a `rn-media` block.
@@ -875,6 +884,31 @@ mod tests {
             out.contains("](<rn:file/Books.base>)**\n\nBASE[views: []|Shelf|Note.md]"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn csv_embeds_become_tables() {
+        let table = LinkTable::new(["Note.md".to_string(), "data/People.csv".to_string()]);
+        let load = |p: &str| (p == "data/People.csv").then(|| "Name,Role\nAna|B,*x*\n".to_string());
+        let cx = Context {
+            table: &table,
+            load: &load,
+            mark: None,
+            base: None,
+            dataview: None,
+            tasks: None,
+        };
+        let out = render(
+            "Before\n![[People.csv]]\nIn text ![[People.csv]]\n",
+            "Note.md",
+            &cx,
+        )
+        .markdown;
+        assert!(
+            out.contains("**[People.csv](<rn:file/data/People.csv>)**\n\n| Name | Role |\n| --- | --- |\n| Ana\\|B | \\*x\\* |"),
+            "{out}"
+        );
+        assert!(out.contains("In text [People.csv]"), "{out}");
     }
 
     #[test]

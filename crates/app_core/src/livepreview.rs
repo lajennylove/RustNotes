@@ -446,6 +446,9 @@ pub enum Object {
         target: String,
         subpath: String,
     },
+    /// A CSV/TSV file embedded alone on its line (`![[data.csv]]`), drawn
+    /// as a table below its first row.
+    Csv { target: String },
     /// A table: the header row first, then the body rows, with each column's
     /// alignment. Cells hold the text shown (markup hidden).
     Table {
@@ -527,6 +530,23 @@ pub fn objects(text: &str) -> Vec<Placed> {
                     kind,
                     target: link.target.clone(),
                     subpath: link.subpath.clone().unwrap_or_default(),
+                },
+                hidden: Vec::new(),
+                block: line_of(link.range.start),
+                alone: true,
+                range: link.range.clone(),
+            });
+            continue;
+        }
+        if crate::csv::is_csv(&link.target)
+            && link.embed
+            && alone(&link.range)
+            && !hidden_by(&link.range)
+            && !text[link.range.clone()].contains('\n')
+        {
+            out.push(Placed {
+                object: Object::Csv {
+                    target: link.target.clone(),
                 },
                 hidden: Vec::new(),
                 block: line_of(link.range.start),
@@ -1070,6 +1090,18 @@ mod tests {
                     subpath: String::new()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn csv_embeds_alone_are_objects() {
+        let t = "![[People.csv]]\nsee ![[b.tsv]]\n[[c.csv]]\n";
+        let got: Vec<Object> = objects(t).into_iter().map(|p| p.object).collect();
+        assert_eq!(
+            got,
+            [Object::Csv {
+                target: "People.csv".into()
+            }]
         );
     }
 

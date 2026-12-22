@@ -18,7 +18,7 @@
 //! symbol (and name, without a title), the other lines' `> ` coloured bars,
 //! and every row of the callout gets a tinted band (a line decoration).
 
-use super::{Shell, math, media, mermaid};
+use super::{Shell, csvview, math, media, mermaid};
 use app_core::livepreview::{self, Align, Conceal, Object, Placed};
 use gpui::{
     App, Context, Entity, EntityInputHandler as _, IntoElement, ParentElement, Styled, Window, div,
@@ -756,7 +756,7 @@ impl Shell {
         let key = (
             enabled,
             shown,
-            math::finished() + mermaid::finished() + media::finished(),
+            math::finished() + mermaid::finished() + media::finished() + csvview::finished(),
             cover.as_ref().map(|(r, id, _)| (r.clone(), id.clone())),
         );
         if live.applied.as_ref() == Some(&key) {
@@ -861,6 +861,27 @@ impl Shell {
                             format!("diagram{SEP}{kind}{SEP}{shown}{SEP}{generation}{SEP}{source}");
                         // In text, it goes below the line, like an image.
                         (id, h * shown / w + 8.0, !p.alone)
+                    }
+                    Object::Csv { target } => {
+                        let Some(path) = app_core::links::resolve_target(&table, target, &note)
+                        else {
+                            continue;
+                        };
+                        let mut abs = root.clone();
+                        abs.extend(path.split('/'));
+                        let rows = match csvview::preview_for_editor(&abs, generation, cx) {
+                            Ok(Some(rows)) => rows,
+                            Ok(None) => {
+                                waiting = true;
+                                continue;
+                            }
+                            // Shown as the link.
+                            Err(()) => continue,
+                        };
+                        let align = vec![Align::Default; rows[0].len()];
+                        // Drawn from its own row down, one row per line.
+                        let height = rows.len() as f32 * line_height;
+                        (table_id(&align, &rows, char_width), height, false)
                     }
                     Object::Table { align, rows } => {
                         // Rows fit in the table's own lines.

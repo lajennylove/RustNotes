@@ -232,6 +232,55 @@ impl Table {
     }
 }
 
+/// Rows shown when a table is embedded in a note.
+pub const EMBED_ROWS: usize = 100;
+
+/// The first `max` rows of a file as shown in a note: every row padded to
+/// the same number of columns, line breaks shown as ` ⏎ `; and the total
+/// number of rows.
+pub fn preview(path: &str, text: &str, max: usize) -> (Vec<Vec<String>>, usize) {
+    let table = Table::parse(text, delimiter_for(path, text));
+    let columns = table.columns();
+    let rows = table
+        .rows
+        .iter()
+        .take(max)
+        .map(|r| {
+            (0..columns)
+                .map(|c| {
+                    let v = r.cells.get(c).map_or("", |c| c.value.as_str());
+                    v.replace("\r\n", " ⏎ ").replace(['\n', '\r'], " ⏎ ")
+                })
+                .collect()
+        })
+        .collect();
+    (rows, table.rows.len())
+}
+
+/// A file as a Markdown table (the first row as its header), for embeds in
+/// the reading view. `escape` makes a value safe as Markdown text.
+pub fn markdown(path: &str, text: &str, escape: impl Fn(&str) -> String) -> String {
+    let (rows, total) = preview(path, text, EMBED_ROWS + 1);
+    let Some((header, body)) = rows.split_first() else {
+        return String::new();
+    };
+    let line = |r: &[String]| {
+        let cells: Vec<String> = r.iter().map(|v| escape(v)).collect();
+        format!("| {} |", cells.join(" | "))
+    };
+    let mut out = line(header);
+    out.push('\n');
+    out.push_str(&format!("|{}", " --- |".repeat(header.len().max(1))));
+    for r in body {
+        out.push('\n');
+        out.push_str(&line(r));
+    }
+    if total > rows.len() {
+        out.push_str(&format!("\n\n*{} more rows*", total - rows.len()));
+    }
+    out
+}
+
 /// One cell starting at `i`: its value and where it ends.
 fn parse_cell(text: &str, i: usize, delim: u8) -> (Cell, usize) {
     let bytes = text.as_bytes();
@@ -370,6 +419,17 @@ mod tests {
         let empty = Table::parse("", ',');
         assert!(empty.rows.is_empty());
         assert_eq!(empty.set("", 0, 1, "v").unwrap(), ",v");
+    }
+
+    #[test]
+    fn previews_and_markdown() {
+        let text = "a,b\n1,\"x\ny\"\n2\n";
+        let (rows, total) = preview("t.csv", text, 2);
+        assert_eq!(total, 3);
+        assert_eq!(rows, vec![vec!["a", "b"], vec!["1", "x ⏎ y"]]);
+        let md = markdown("t.csv", text, |v| v.replace('|', "\\|"));
+        assert_eq!(md, "| a | b |\n| --- | --- |\n| 1 | x ⏎ y |\n| 2 |  |");
+        assert_eq!(markdown("t.csv", "", |v| v.to_string()), "");
     }
 
     #[test]
