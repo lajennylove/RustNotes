@@ -40,6 +40,24 @@ The agent follows [`site/llms.txt`](site/llms.txt) or
 [`site/llms-dev.txt`](site/llms-dev.txt) and asks before installing anything
 or editing your config files.
 
+## Benchmarks
+
+Opening a real 233-note iCloud vault on a MacBook Pro (Apple M3 Pro),
+against Obsidian 1.14.5 with three community plugins (Dataview, Banners,
+Icon Folder). Median of 5 warm starts for each app, run alternately.
+"Fully loaded" is when the app's CPU use stays under 3% of one core for 2
+seconds.
+
+| | Obsidian | RustNotes |
+|---|---|---|
+| Window on screen | 0.59 s | **0.44 s** |
+| Fully loaded | 1.89 s | **0.45 s** (4× faster) |
+| Memory after loading | 651 MB (4 processes) | **119 MB** (1 process) |
+| CPU time to open | 1.9 s | **0.3 s** |
+
+For large synthetic vaults (50,000 notes) and regression checks, see
+`bench` and `scripts/bench-compare.sh` under [Checks](#checks).
+
 ## Ground rules
 
 These keep RustNotes safe to use on a vault that Obsidian, git, sync tools or

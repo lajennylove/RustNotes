@@ -104,6 +104,16 @@ h3 { font-size: 21px; margin: 0 0 8px; }
 .pillar { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 26px; }
 .pillar .icon { font-size: 26px; margin-bottom: 10px; }
 .pillar p { color: var(--muted); margin: 0; font-size: 16px; }
+.bench { margin-top: 28px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 26px; }
+.bench h3 { margin: 0 0 18px; }
+.bench-row { display: grid; grid-template-columns: 190px 1fr; gap: 16px; align-items: center; margin-bottom: 14px; }
+.bench-label { color: var(--muted); font-size: 15px; }
+.bench-bars { display: grid; gap: 6px; }
+.bar { border-radius: 6px; padding: 3px 10px; font-size: 14px; white-space: nowrap; min-width: max-content; }
+.bar.obs { background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+.bar.rn { background: var(--rust-deep); color: #fff; }
+.bench-note { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+@media (max-width: 640px) { .bench-row { grid-template-columns: 1fr; gap: 6px; } }
 
 /* Feature rows */
 .feature {

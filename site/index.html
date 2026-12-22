@@ -54,6 +54,31 @@
       <div class="pillar"><div class="icon">🤝</div><h3>Plays well with others</h3><p>Obsidian, git, sync tools and AI agents can edit the same vault. RustNotes checks each file before writing, so nobody's changes are lost.</p></div>
       <div class="pillar"><div class="icon">🔓</div><h3>Open source</h3><p>MIT licensed, free for everyone. No account and no tracking. It only checks for updates, which you can turn off.</p></div>
     </div>
+    <div class="bench">
+      <h3>Measured: opening a real vault</h3>
+        <div class="bench-row">
+          <div class="bench-label">Fully loaded</div>
+          <div class="bench-bars">
+            <div class="bar obs" style="width:100%"><span>Obsidian 1.89 s</span></div>
+            <div class="bar rn" style="width:24%"><span>RustNotes 0.45 s</span></div>
+          </div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-label">Window on screen</div>
+          <div class="bench-bars">
+            <div class="bar obs" style="width:100%"><span>Obsidian 0.59 s</span></div>
+            <div class="bar rn" style="width:75%"><span>RustNotes 0.44 s</span></div>
+          </div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-label">Memory after loading</div>
+          <div class="bench-bars">
+            <div class="bar obs" style="width:100%"><span>Obsidian 651 MB</span></div>
+            <div class="bar rn" style="width:18%"><span>RustNotes 119 MB</span></div>
+          </div>
+        </div>
+      <p class="bench-note">MacBook Pro (Apple M3 Pro), a 233-note iCloud vault, Obsidian 1.14.5 with three community plugins. Median of 5 warm starts for each app, alternating; "fully loaded" is when the app's CPU use drops below 3% of one core for 2 seconds.</p>
+    </div>
   </div>
 </section>
 
