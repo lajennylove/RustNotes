@@ -13,6 +13,11 @@ serde_json.workspace = true
 # WebAssembly interpreter (MIT OR Apache-2.0); `wat` (Apache-2.0 WITH
 # LLVM-exception OR Apache-2.0 OR MIT) lets plugins ship as WAT text.
 wasmi = { version = "1.1", default-features = false, features = ["std", "wat"] }
+# Installing plugins from .zip files (MIT): reading only, Deflate through
+# flate2 (MIT OR Apache-2.0), whose default backend is miniz_oxide (already in
+# the tree, MIT OR Zlib OR Apache-2.0); naming flate2 here picks that backend.
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -9,6 +9,13 @@
 //! way (an editor edit is one undo step, notes open as usual). Every call
 //! runs in a fresh instance with a fuel (instruction) budget and a memory
 //! cap, so a plugin that loops or grows without end is stopped.
+//!
+//! [`install`]: plugins come as a folder or a `.zip` ([`Package`]), are
+//! checked (manifest, code, `rn_init`) before anything is copied, and are
+//! copied into the plugins folder as `<id>/`.
+
+mod install;
+pub use install::{Installed, MAX_SIZE, Package, bundled, installed, remove};
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -31,6 +38,9 @@ pub enum Capability {
     EditorWrite,
     /// `open_note`.
     Navigate,
+    /// `rn_note_header` is called for every note shown, and may call
+    /// `show_header_image`.
+    ViewHeader,
 }
 
 impl Capability {
@@ -40,6 +50,7 @@ impl Capability {
             "editor:read" => Self::EditorRead,
             "editor:write" => Self::EditorWrite,
             "navigate" => Self::Navigate,
+            "view:header" => Self::ViewHeader,
             _ => return None,
         })
     }
@@ -50,6 +61,18 @@ impl Capability {
             Self::EditorRead => "editor:read",
             Self::EditorWrite => "editor:write",
             Self::Navigate => "navigate",
+            Self::ViewHeader => "view:header",
+        }
+    }
+
+    /// What it allows, for the plugin manager and the install prompt.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::VaultRead => "Read your notes and their properties",
+            Self::EditorRead => "See the open note and the selected text",
+            Self::EditorWrite => "Change the selected text",
+            Self::Navigate => "Open notes",
+            Self::ViewHeader => "Show images above notes",
         }
     }
 }
@@ -63,6 +86,8 @@ struct RawManifest {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    author: String,
+    #[serde(default)]
     capabilities: Vec<String>,
 }
 
@@ -72,6 +97,7 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    pub author: String,
     pub capabilities: Vec<Capability>,
 }
 
@@ -100,6 +126,7 @@ impl Manifest {
             name: raw.name,
             version: raw.version,
             description: raw.description,
+            author: raw.author,
             capabilities,
         })
     }
@@ -114,6 +141,9 @@ pub struct Command {
 
 /// Reads a note's text by vault path.
 pub type NoteReader = Box<dyn Fn(&str) -> Option<String>>;
+/// Answers one question about the note: a property's value by name, or
+/// the vault file a link points to.
+pub type Lookup = Box<dyn Fn(&str) -> Option<String>>;
 
 /// What the app gives a command run. Only what the plugin's capabilities
 /// allow is passed on to it.
@@ -123,6 +153,12 @@ pub struct Inputs {
     pub note_paths: Vec<String>,
     /// Reads a note's text by vault path.
     pub read_note: NoteReader,
+    /// A property of the active note (front matter) as text: a list's
+    /// items one per line; links as written (`[[Cover.png]]`).
+    pub property: Lookup,
+    /// The vault file a link in the active note points to (`[[Cover.png]]`,
+    /// `![[a.png|300]]`, `img/a.png`), if it exists.
+    pub resolve_link: Lookup,
 }
 
 impl Default for Inputs {
@@ -132,6 +168,8 @@ impl Default for Inputs {
             selection: None,
             note_paths: Vec::new(),
             read_note: Box::new(|_| None),
+            property: Box::new(|_| None),
+            resolve_link: Box::new(|_| None),
         }
     }
 }
@@ -142,6 +180,13 @@ pub enum Action {
     ReplaceSelection(String),
     OpenNote(String),
     Status(String),
+    /// An image above the note (from `rn_note_header`): a vault path, drawn
+    /// at most this wide and high, keeping its proportions.
+    HeaderImage {
+        path: String,
+        max_width: u32,
+        max_height: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +194,8 @@ pub struct Plugin {
     pub manifest: Manifest,
     pub commands: Vec<Command>,
     pub dir: Option<PathBuf>,
+    /// Exports `rn_note_header` and has the `view:header` capability.
+    pub header: bool,
     module: Module,
 }
 
@@ -159,7 +206,17 @@ struct State {
     commands: Vec<Command>,
     logs: Vec<String>,
     initialising: bool,
+    /// In `rn_note_header`: only header calls make sense.
+    header: bool,
     limits: StoreLimits,
+}
+
+/// What [`Host::call`] runs.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Init,
+    Run(&'a str),
+    Header,
 }
 
 /// Plugins loaded from a folder, and the engine that runs them.
@@ -244,6 +301,12 @@ impl Host {
 
     /// Loads every plugin folder in `dir` (missing folder: none).
     pub fn load_dir(dir: &Path) -> Self {
+        Self::load_dir_except(dir, &[])
+    }
+
+    /// Loads the plugin folders in `dir` except those whose manifest id is
+    /// in `disabled`.
+    pub fn load_dir_except(dir: &Path, disabled: &[String]) -> Self {
         let mut host = Host::new();
         let Ok(entries) = std::fs::read_dir(dir) else {
             return host;
@@ -263,6 +326,9 @@ impl Host {
                 Ok(m) => m,
                 Err(_) => continue, // not a plugin folder
             };
+            if Manifest::parse(&manifest).is_ok_and(|m| disabled.contains(&m.id)) {
+                continue;
+            }
             let code = std::fs::read(d.join("plugin.wasm"))
                 .or_else(|_| std::fs::read(d.join("plugin.wat")));
             let result = match code {
@@ -289,13 +355,18 @@ impl Host {
             return Err(format!("another plugin already has id {}", manifest.id));
         }
         let module = Module::new(&self.engine, code).map_err(|e| e.to_string())?;
+        let header = manifest.capabilities.contains(&Capability::ViewHeader)
+            && module
+                .exports()
+                .any(|e| e.name() == "rn_note_header" && e.ty().func().is_some());
         let mut plugin = Plugin {
             manifest,
             commands: Vec::new(),
             dir: None,
+            header,
             module,
         };
-        let state = self.call(&plugin, None, Inputs::default())?;
+        let state = self.call(&plugin, Entry::Init, Inputs::default())?;
         plugin.commands = state.commands;
         self.plugins.push(plugin);
         Ok(())
@@ -319,13 +390,33 @@ impl Host {
         if !p.commands.iter().any(|c| c.id == command) {
             return Err(format!("{} has no command {command}", p.manifest.name));
         }
-        let state = self.call(p, Some(command), inputs)?;
+        let state = self.call(p, Entry::Run(command), inputs)?;
         Ok((state.actions, state.logs))
     }
 
-    /// Instantiates the plugin and calls `rn_init` (no command) or
-    /// `rn_run`.
-    fn call(&self, p: &Plugin, command: Option<&str>, inputs: Inputs) -> Result<State, String> {
+    /// Runs every plugin's `rn_note_header` for the note `inputs` describes
+    /// (made once per plugin by `inputs`). Returns the images to show
+    /// above it, in plugin order, and the errors of plugins that failed.
+    pub fn note_header(&self, inputs: &dyn Fn() -> Inputs) -> (Vec<Action>, Vec<String>) {
+        let mut actions = Vec::new();
+        let mut errors = Vec::new();
+        for p in self.plugins.iter().filter(|p| p.header) {
+            match self.call(p, Entry::Header, inputs()) {
+                Ok(state) => actions.extend(
+                    state
+                        .actions
+                        .into_iter()
+                        .filter(|a| matches!(a, Action::HeaderImage { .. })),
+                ),
+                Err(e) => errors.push(e),
+            }
+        }
+        (actions, errors)
+    }
+
+    /// Instantiates the plugin and calls `rn_init`, `rn_run` or
+    /// `rn_note_header`.
+    fn call(&self, p: &Plugin, entry: Entry<'_>, inputs: Inputs) -> Result<State, String> {
         let name = &p.manifest.name;
         let state = State {
             capabilities: p.manifest.capabilities.clone(),
@@ -333,7 +424,8 @@ impl Host {
             actions: Vec::new(),
             commands: Vec::new(),
             logs: Vec::new(),
-            initialising: command.is_none(),
+            initialising: matches!(entry, Entry::Init),
+            header: matches!(entry, Entry::Header),
             limits: StoreLimitsBuilder::new()
                 .memory_size(MEMORY)
                 .instances(1)
@@ -346,12 +438,16 @@ impl Host {
         let instance = linker
             .instantiate_and_start(&mut store, &p.module)
             .map_err(|e| format!("{name}: {e}"))?;
-        let result = match command {
-            None => match instance.get_typed_func::<(), ()>(&store, "rn_init") {
+        let result = match entry {
+            Entry::Init => match instance.get_typed_func::<(), ()>(&store, "rn_init") {
                 Ok(init) => init.call(&mut store, ()),
                 Err(_) => Ok(()), // rn_init is optional
             },
-            Some(cmd) => {
+            Entry::Header => instance
+                .get_typed_func::<(), ()>(&store, "rn_note_header")
+                .map_err(|_| format!("{name}: rn_note_header takes and returns nothing"))?
+                .call(&mut store, ()),
+            Entry::Run(cmd) => {
                 let run = instance
                     .get_typed_func::<(i32, i32), ()>(&store, "rn_run")
                     .map_err(|_| format!("{name} exports no rn_run"))?;
@@ -465,6 +561,52 @@ impl Host {
         )?;
         l.func_wrap(
             M,
+            "note_property",
+            |mut c: Caller<'_, State>, p: i32, n: i32| {
+                not_while_initialising(&c)?;
+                need(&c, Capability::VaultRead)?;
+                let name = read_string(&c, p, n)?;
+                match (c.data().inputs.property)(&name) {
+                    Some(v) => give(&mut c, &v),
+                    None => Ok(-1),
+                }
+            },
+        )?;
+        l.func_wrap(
+            M,
+            "resolve_link",
+            |mut c: Caller<'_, State>, p: i32, n: i32| {
+                not_while_initialising(&c)?;
+                need(&c, Capability::VaultRead)?;
+                let link = read_string(&c, p, n)?;
+                match (c.data().inputs.resolve_link)(&link) {
+                    Some(v) => give(&mut c, &v),
+                    None => Ok(-1),
+                }
+            },
+        )?;
+        l.func_wrap(
+            M,
+            "show_header_image",
+            |mut c: Caller<'_, State>, p: i32, n: i32, w: i32, h: i32| {
+                need(&c, Capability::ViewHeader)?;
+                if !c.data().header {
+                    return Err(wasmi::Error::new(
+                        "show_header_image works in rn_note_header only",
+                    ));
+                }
+                let path = read_string(&c, p, n)?;
+                let size = |v: i32| v.clamp(16, 4096) as u32;
+                c.data_mut().actions.push(Action::HeaderImage {
+                    path,
+                    max_width: size(w),
+                    max_height: size(h),
+                });
+                Ok(())
+            },
+        )?;
+        l.func_wrap(
+            M,
             "set_status",
             |mut c: Caller<'_, State>, p: i32, n: i32| {
                 not_while_initialising(&c)?;
@@ -490,7 +632,62 @@ mod tests {
             selection: sel.map(str::to_string),
             note_paths: vec!["Notes/A.md".into(), "B.md".into()],
             read_note: Box::new(|p| (p == "B.md").then(|| "bee".to_string())),
+            ..Inputs::default()
         }
+    }
+
+    const COVER: &str = include_str!("../bundled/cover-image/plugin.wat");
+    const COVER_MANIFEST: &str = include_str!("../bundled/cover-image/manifest.json");
+
+    fn note(cover: Option<&'static str>) -> Inputs {
+        Inputs {
+            active_note: Some("Notes/A.md".into()),
+            property: Box::new(move |name| (name == "cover").then_some(cover?.to_string())),
+            resolve_link: Box::new(|link| {
+                (link == "[[An Image.jpeg]]").then(|| "img/An Image.jpeg".to_string())
+            }),
+            ..Inputs::default()
+        }
+    }
+
+    #[test]
+    fn cover_image_plugin() {
+        let mut host = Host::new();
+        host.add(COVER_MANIFEST, COVER.as_bytes()).unwrap();
+        assert!(host.plugins[0].header);
+        assert!(host.plugins[0].commands.is_empty());
+        let (actions, errors) = host.note_header(&|| note(Some("[[An Image.jpeg]]")));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            actions,
+            [Action::HeaderImage {
+                path: "img/An Image.jpeg".into(),
+                max_width: 256,
+                max_height: 256
+            }]
+        );
+        // No property, or a link to nothing: no image.
+        assert!(host.note_header(&|| note(None)).0.is_empty());
+        assert!(
+            host.note_header(&|| note(Some("[[Missing.png]]")))
+                .0
+                .is_empty()
+        );
+        // A long property value: the plugin's memory grows to hold it.
+        let long: &'static str = Box::leak("x".repeat(200_000).into_boxed_str());
+        let (actions, errors) = host.note_header(&|| note(Some(long)));
+        assert!(actions.is_empty() && errors.is_empty(), "{errors:?}");
+        // Without view:header, rn_note_header is never called.
+        let mut host = Host::new();
+        let manifest = COVER_MANIFEST.replace(", \"view:header\"", "");
+        assert_ne!(manifest, COVER_MANIFEST);
+        host.add(&manifest, COVER.as_bytes()).unwrap();
+        assert!(!host.plugins[0].header);
+        assert!(
+            host.note_header(&|| note(Some("[[An Image.jpeg]]")))
+                .0
+                .is_empty()
+        );
     }
 
     #[test]

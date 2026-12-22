@@ -1,5 +1,5 @@
 /* RustNotes product page. Colours from the RustNotes Dark theme
-   (crates/app/assets/themes/rustnotes.json). */
+   (the RustNotes palettes in crates/app_core/src/themegen.rs). */
 :root {
   --bg: #161616;
   --panel: #1e1e1e;

@@ -1,3 +1,6 @@
+//! The Settings window: Hotkeys (here), Themes (`theme_editor.rs`) and
+//! Plugins (`plugin_manager.rs`), one tab each.
+//!
 //! Settings — Hotkeys (`app:open-settings`, Mod+,): every command with its
 //! hotkeys; remove one (×), record a new one (+, then press the keys) or
 //! go back to the default (↺). Keys are recorded portably (`Mod` is Ctrl on
@@ -21,7 +24,18 @@ use gpui_component::input::{Input, InputEvent, InputState};
 
 const FILE: &str = "hotkeys.json";
 
+/// The Settings window's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Page {
+    Hotkeys,
+    Themes,
+    Plugins,
+}
+
 pub(super) struct Shortcuts {
+    pub(super) page: Page,
+    pub(super) themes: super::theme_editor::ThemeEditor,
+    pub(super) plugins: super::plugin_manager::PluginManager,
     filter: Entity<InputState>,
     /// The command whose new hotkey is being recorded.
     recording: Option<&'static str>,
@@ -31,19 +45,49 @@ pub(super) struct Shortcuts {
 
 impl Shell {
     pub(super) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Pick up changes made elsewhere (Obsidian, git) since startup.
-        self.reload_keymap();
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands or keys…"));
-        filter.update(cx, |input, cx| input.focus(window, cx));
-        let sub = cx.subscribe_in(&filter, window, |_, _, _: &InputEvent, _, cx| cx.notify());
-        self.overlay = None;
-        self.shortcuts = Some(Shortcuts {
-            filter,
-            recording: None,
-            message: None,
-            _subscription: sub,
-        });
+        self.open_settings(Page::Hotkeys, window, cx);
+    }
+
+    /// Opens the Settings window on `page` (or switches to it).
+    pub(super) fn open_settings(
+        &mut self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shortcuts.is_none() {
+            // Pick up changes made elsewhere (Obsidian, git) since startup.
+            self.reload_keymap();
+            let filter =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands or keys…"));
+            let sub = cx.subscribe_in(&filter, window, |_, _, _: &InputEvent, _, cx| cx.notify());
+            let themes = super::theme_editor::ThemeEditor::new(window, cx);
+            self.overlay = None;
+            self.shortcuts = Some(Shortcuts {
+                page,
+                themes,
+                plugins: super::plugin_manager::PluginManager::new(),
+                filter,
+                recording: None,
+                message: None,
+                _subscription: sub,
+            });
+            let current = gpui_component::ActiveTheme::theme(&**cx)
+                .theme_name()
+                .to_string();
+            self.select_theme_for_editing(Some(current), window, cx);
+        }
+        if let Some(s) = self.shortcuts.as_mut() {
+            s.page = page;
+            s.recording = None;
+            if page == Page::Hotkeys {
+                let filter = s.filter.clone();
+                filter.update(cx, |input, cx| input.focus(window, cx));
+            } else {
+                // Keys (Esc) still reach the window while no input has focus.
+                self.focus.focus(window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -74,6 +118,13 @@ impl Shell {
             return false;
         };
         let plain = !press.ctrl && !press.meta && !press.alt && !press.shift;
+        if state.page != Page::Hotkeys {
+            if press.key == "escape" && plain {
+                self.close_shortcuts(window, cx);
+                return true;
+            }
+            return false;
+        }
         let Some(command) = state.recording else {
             if press.key == "escape" && plain {
                 self.close_shortcuts(window, cx);
@@ -145,6 +196,17 @@ impl Shell {
         let Some(state) = self.shortcuts.as_ref() else {
             return div().into_any_element();
         };
+        match state.page {
+            Page::Hotkeys => {}
+            Page::Themes => {
+                let body = self.render_theme_editor(cx);
+                return self.render_settings_frame(Page::Themes, body, cx);
+            }
+            Page::Plugins => {
+                let body = self.render_plugin_manager(cx);
+                return self.render_settings_frame(Page::Plugins, body, cx);
+            }
+        }
         let theme = cx.theme();
         let mac = self.keymap.is_mac();
         let query = state.filter.read(cx).value().trim().to_lowercase();
@@ -273,6 +335,90 @@ impl Shell {
         } else {
             "Changes are saved to .obsidian/hotkeys.json (shared with Obsidian). Ctrl is written as Mod, so the same hotkeys work as Cmd on macOS."
         };
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(hint),
+            )
+            .child(div().px_3().py_2().child(Input::new(&state.filter).small()))
+            .when_some(state.message.clone(), |d, m| {
+                d.child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(m),
+                )
+            })
+            .child(
+                div()
+                    .id("shortcuts-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .children(rows)
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .p_3()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("No command matches."),
+                        )
+                    }),
+            )
+            .into_any_element();
+        self.render_settings_frame(Page::Hotkeys, body, cx)
+    }
+
+    /// The Settings window around a page: backdrop, title, tabs, close.
+    fn render_settings_frame(
+        &self,
+        page: Page,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let tab = |p: Page, label: &'static str| {
+            let active = p == page;
+            div()
+                .id(SharedString::from(format!("settings-tab-{label}")))
+                .px_3()
+                .py_1()
+                .text_sm()
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active {
+                    theme.primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if active {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .hover(|d| d.text_color(theme.foreground))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.open_settings(p, window, cx)
+                    }),
+                )
+        };
         div()
             .id("shortcuts-backdrop")
             .absolute()
@@ -281,18 +427,23 @@ impl Shell {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(60.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                    this.close_shortcuts(window, cx)
-                }),
-            )
+            .pt(px(50.))
+            // Hotkeys close on a click outside; the other pages have colour
+            // pickers and file prompts whose popups lie outside the window.
+            .when(page == Page::Hotkeys, |d| {
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                        this.close_shortcuts(window, cx)
+                    }),
+                )
+            })
             .child(
                 div()
                     .id("shortcuts")
-                    .w(px(760.))
-                    .max_h(px(620.))
+                    .w(px(900.))
+                    .h(px(660.))
+                    .max_h_full()
                     .flex()
                     .flex_col()
                     .rounded_md()
@@ -305,14 +456,19 @@ impl Shell {
                         div()
                             .flex()
                             .items_center()
+                            .gap_1()
                             .px_3()
-                            .pt_3()
+                            .pt_2()
                             .child(
                                 div()
-                                    .flex_1()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Settings — Hotkeys"),
+                                    .pr_3()
+                                    .child("Settings"),
                             )
+                            .child(tab(Page::Hotkeys, "Hotkeys"))
+                            .child(tab(Page::Themes, "Themes"))
+                            .child(tab(Page::Plugins, "Plugins"))
+                            .child(div().flex_1())
                             .child(
                                 div()
                                     .id("shortcuts-close")
@@ -331,44 +487,7 @@ impl Shell {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .px_3()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(hint),
-                    )
-                    .child(div().px_3().py_2().child(Input::new(&state.filter).small()))
-                    .when_some(state.message.clone(), |d, m| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .pb_2()
-                                .text_sm()
-                                .text_color(theme.danger)
-                                .child(m),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("shortcuts-list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .children(rows)
-                            .when(empty, |d| {
-                                d.child(
-                                    div()
-                                        .p_3()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child("No command matches."),
-                                )
-                            }),
-                    ),
+                    .child(body),
             )
             .into_any_element()
     }

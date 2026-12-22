@@ -85,6 +85,35 @@ impl Settings {
             .insert("crashReports".into(), Value::String("never".into()));
     }
 
+    /// Ids of installed plugins that are turned off (`"disabledPlugins"`).
+    pub fn disabled_plugins(&self) -> Vec<String> {
+        self.data
+            .get("disabledPlugins")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_plugin_enabled(&mut self, id: &str, enabled: bool) {
+        let mut ids = self.disabled_plugins();
+        ids.retain(|x| x != id);
+        if !enabled {
+            ids.push(id.to_string());
+        }
+        if ids.is_empty() {
+            self.data.remove("disabledPlugins");
+        } else {
+            let list = ids.into_iter().map(Value::String).collect();
+            self.data
+                .insert("disabledPlugins".into(), Value::Array(list));
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let mut s = serde_json::to_string_pretty(&self.data).unwrap_or_else(|_| "{}".into());
         s.push('\n');
@@ -117,6 +146,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_plugins_off_and_on() {
+        let mut s = Settings::parse(r#"{"theme":"x"}"#);
+        assert!(s.disabled_plugins().is_empty());
+        s.set_plugin_enabled("cover-image", false);
+        s.set_plugin_enabled("other", false);
+        s.set_plugin_enabled("other", false);
+        assert_eq!(s.disabled_plugins(), ["cover-image", "other"]);
+        s.set_plugin_enabled("cover-image", true);
+        s.set_plugin_enabled("other", true);
+        assert!(s.disabled_plugins().is_empty());
+        assert_eq!(s.to_json(), "{\n  \"theme\": \"x\"\n}\n");
+    }
 
     #[test]
     fn theme_round_trips_and_unknown_keys_survive() {

@@ -17,6 +17,7 @@ mod mermaid;
 mod nav;
 mod panes;
 mod periodic;
+mod plugin_manager;
 mod plugins;
 mod props;
 mod reading;
@@ -27,6 +28,7 @@ mod slash;
 mod stack;
 mod styling;
 pub mod theme;
+mod theme_editor;
 mod toolbar;
 pub mod updates;
 
@@ -277,7 +279,8 @@ pub struct Shell {
     stacks: HashMap<usize, stack::Stack>,
     shortcuts: Option<shortcuts::Shortcuts>,
     /// WebAssembly plugins from the plugins folder.
-    plugins: std::sync::Arc<::plugins::Host>,
+    /// Images plugins show above notes, by note path.
+    header_cache: plugins::HeaderCache,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
 }
@@ -318,7 +321,7 @@ impl Shell {
         let source_mode = app_core::appsettings::AppSettings::load(vault.root()).source_mode;
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();
         let (keymap, mut warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
-        let (plugin_host, plugin_warning) = plugins::load();
+        let plugin_warning = plugins::ensure_loaded(cx);
         if warning.is_none() {
             warning = plugin_warning;
         }
@@ -435,7 +438,7 @@ impl Shell {
             source_mode,
             stacks: HashMap::new(),
             shortcuts: None,
-            plugins: plugin_host,
+            header_cache: Default::default(),
             notes,
             _subscriptions: subscriptions,
         };
@@ -947,6 +950,12 @@ impl Shell {
             "app:open-vault" => crate::windows::open_manager(None, cx),
             "app:open-settings" => self.open_shortcuts(window, cx),
             "rustnotes:open-plugins-folder" => self.open_plugins_folder(cx),
+            "rustnotes:open-theme-settings" => {
+                self.open_settings(shortcuts::Page::Themes, window, cx)
+            }
+            "rustnotes:open-plugin-settings" => {
+                self.open_settings(shortcuts::Page::Plugins, window, cx)
+            }
             "rustnotes:check-for-updates" => self.check_for_updates(cx),
             "rustnotes:toggle-update-checks" => {
                 let on = crate::windows::known().updates_enabled();
@@ -1182,7 +1191,7 @@ impl Shell {
                 })
             }
             Some(Overlay::Palette) => {
-                let mut picks = self.plugin_picks(&query);
+                let mut picks = self.plugin_picks(&query, cx);
                 picks.extend(self.command_picks(&query, Pick::Command));
                 picks
             }

@@ -1,0 +1,8 @@
+{
+  "id": "cover-image",
+  "name": "Cover image",
+  "version": "1.0.0",
+  "description": "Shows the image a note's cover property links to (cover: [[Image.jpg]]) at the top of the note, at most 256 × 256 pixels.",
+  "author": "RustNotes",
+  "capabilities": ["vault:read", "view:header"]
+}

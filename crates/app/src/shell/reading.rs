@@ -296,6 +296,26 @@ impl Shell {
         let weak_tip = weak.clone();
         let tip_root = root.clone();
         let props = self.render_props(path, cx);
+        // Images plugins put above the note (Cover image).
+        let headers = self
+            .docs
+            .get(path)
+            .map(|o| self.header_images(path, o.doc.text(), cx))
+            .unwrap_or_default();
+        let headers = (!headers.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_6()
+                .pt_4()
+                .children(headers.iter().map(|h| {
+                    gpui::img(h.abs.clone())
+                        .w(gpui::px(h.width))
+                        .h(gpui::px(h.height))
+                        .rounded_md()
+                }))
+        });
         let view = TextView::new(&cache.view)
             // Set on the element: it overrides the state's flag each frame.
             .scrollable(true)
@@ -337,6 +357,7 @@ impl Shell {
             .flex()
             .flex_col()
             .children(props)
+            .children(headers)
             .child(div().flex_1().min_h_0().child(view))
             .into_any_element()
     }

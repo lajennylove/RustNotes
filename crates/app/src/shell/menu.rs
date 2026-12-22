@@ -9,7 +9,6 @@ use gpui::{AnyElement, Context, IntoElement, WeakEntity, Window};
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_component::theme::ThemeRegistry;
 use std::path::PathBuf;
 
 /// (label, command id); `None` is a separator.
@@ -245,8 +244,8 @@ fn preferences_menu(
 ) -> PopupMenu {
     let current = super::theme::saved_theme();
     let mut names: Vec<(String, Option<String>)> = vec![("Follow system appearance".into(), None)];
-    for config in ThemeRegistry::global(cx).sorted_themes() {
-        names.push((config.name.to_string(), Some(config.name.to_string())));
+    for name in super::theme::all_names(cx) {
+        names.push((name.clone(), Some(name)));
     }
     let palette = shell.clone();
     menu.submenu("Theme", window, cx, move |mut menu, _, _| {
@@ -270,11 +269,19 @@ fn preferences_menu(
             });
         }
     }))
-    .item(PopupMenuItem::new("Plugins folder…").on_click({
+    .item(PopupMenuItem::new("Edit themes…").on_click({
         let palette = palette.clone();
         move |_, window, cx| {
             let _ = palette.update(cx, |shell, cx| {
-                shell.run_command("rustnotes:open-plugins-folder", window, cx)
+                shell.run_command("rustnotes:open-theme-settings", window, cx)
+            });
+        }
+    }))
+    .item(PopupMenuItem::new("Plugins…").on_click({
+        let palette = palette.clone();
+        move |_, window, cx| {
+            let _ = palette.update(cx, |shell, cx| {
+                shell.run_command("rustnotes:open-plugin-settings", window, cx)
             });
         }
     }))

@@ -1,3 +1,5 @@
+// The theme generator (themegen) builds a 100-key JSON object with json!.
+#![recursion_limit = "512"]
 //! UI-agnostic application logic for RustNotes. No GPUI here: the desktop app
 //! (`app`) and future mobile shells drive these types.
 
@@ -25,6 +27,7 @@ pub mod styling;
 pub mod tags;
 pub mod templater;
 pub mod templates;
+pub mod themegen;
 pub mod tree;
 pub mod unique;
 pub mod vaults;

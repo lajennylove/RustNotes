@@ -65,8 +65,10 @@ pub(super) struct Live {
     /// Replacements with the element each belongs to.
     conceals: Vec<(Range<usize>, Conceal, Range<usize>)>,
     objects: Vec<Placed>,
-    /// Mode, the conceals and objects shown as source, typeset count.
-    applied: Option<(bool, Vec<usize>, u64)>,
+    /// Mode, the conceals and objects shown as source, typeset count, the
+    /// cover (its line and image).
+    #[allow(clippy::type_complexity)]
+    applied: Option<(bool, Vec<usize>, u64, Option<(Range<usize>, String)>)>,
     /// A formula was still being typeset at the last update.
     waiting: bool,
     /// Image sizes read from file headers.
@@ -649,6 +651,21 @@ impl Shell {
         let line_height = f32::from(cx.theme().mono_font_size) * 1.5;
         let char_width = f32::from(cx.theme().mono_font_size) * 0.6;
         let generation = self.live.generation();
+        // The first image plugins put above the note (Cover image), drawn
+        // over the front matter's closing `---` line.
+        let cover = if enabled {
+            let path = self
+                .docs
+                .iter()
+                .find(|(_, o)| o.editor == *editor)
+                .map(|(p, _)| p.clone());
+            path.and_then(|p| {
+                let text = editor.read(cx).value().to_string();
+                self.header_images(&p, &text, cx).first().cloned()
+            })
+        } else {
+            None
+        };
         let Some(open) = self.docs.values_mut().find(|o| o.editor == *editor) else {
             return;
         };
@@ -718,10 +735,29 @@ impl Shell {
             .copied()
             .chain(shown_objects.iter().map(|i| i + live.conceals.len()))
             .collect();
+        // The cover: on the closing `---` line, unless the selection is on it.
+        let cover = cover.and_then(|c| {
+            let fm = ofm::frontmatter(&live.source)?;
+            let block = &live.source[fm.range.clone()];
+            let end = fm.range.start + block.trim_end_matches(['\n', '\r']).len();
+            let start = live.source[..end].rfind('\n').map_or(0, |i| i + 1);
+            let close = start..end;
+            if near(&close) {
+                return None;
+            }
+            let id = format!(
+                "image{SEP}{}{SEP}{}{SEP}2{SEP}{}",
+                c.width,
+                c.height,
+                c.abs.display()
+            );
+            Some((close, id, c.height + 4.0))
+        });
         let key = (
             enabled,
             shown,
             math::finished() + mermaid::finished() + media::finished(),
+            cover.as_ref().map(|(r, id, _)| (r.clone(), id.clone())),
         );
         if live.applied.as_ref() == Some(&key) {
             return;
@@ -882,6 +918,13 @@ impl Shell {
                 }
                 tokens.push((p.range.clone(), id));
                 tokens.extend(p.hidden.iter().map(|r| (r.clone(), "hide".to_string())));
+            }
+            if let Some((close, id, height)) = cover {
+                let rows = ((height / line_height).ceil() as usize).saturating_sub(1);
+                if rows > 0 {
+                    spacers.push(Spacer::below(line_no(close.start), rows));
+                }
+                tokens.push((close, id));
             }
             let taken: Vec<Range<usize>> = tokens.iter().map(|(r, _)| r.clone()).collect();
             for (i, (r, c, _)) in live.conceals.iter().enumerate() {

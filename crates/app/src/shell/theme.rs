@@ -1,6 +1,8 @@
 //! Themes: gpui-component's two defaults plus the built-in Catppuccin set
-//! (`assets/themes/catppuccin.json`) and RustNotes' own gray and rust-orange
-//! pair (`assets/themes/rustnotes.json`). The choice is app-wide, kept in
+//! and RustNotes' own gray and rust-orange pair, both made from palettes by
+//! `app_core::themegen`, and the user's own themes from `<state>/themes`
+//! ([`UserThemes`], made in Settings ▸ Themes or imported; looked up before
+//! the registry, which can neither replace nor drop a theme). The choice is app-wide, kept in
 //! `app_core::settings` (OS state folder); with none, Catppuccin Macchiato
 //! (the closest to Obsidian's look); "Follow system appearance" is saved as
 //! `system` and follows the system's light or dark appearance. Colours that the app draws itself
@@ -11,9 +13,11 @@
 
 use super::{Overlay, Pick, Shell};
 use app_core::settings::{self, Settings};
-use gpui::{App, Context, Hsla, Rgba, SharedString, Window};
-use gpui_component::{ActiveTheme as _, Theme, ThemeRegistry};
+use app_core::themegen::{self, UserTheme};
+use gpui::{App, Context, Global, Hsla, Rgba, SharedString, Window};
+use gpui_component::{ActiveTheme as _, Theme, ThemeConfig, ThemeRegistry, ThemeSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 /// The reading view's highlight colour, as CSS, for `app_core::reading`.
@@ -23,12 +27,25 @@ pub(super) fn mark_css() -> String {
     MARK.lock().unwrap().clone()
 }
 
-const CATPPUCCIN: &str = include_str!("../../assets/themes/catppuccin.json");
-const RUSTNOTES: &str = include_str!("../../assets/themes/rustnotes.json");
 /// The theme used until the user picks one.
 pub(super) const DEFAULT_THEME: &str = "Catppuccin Macchiato";
 /// The saved name of "Follow system appearance".
 const SYSTEM: &str = "system";
+
+/// Every theme's name: the user's first, then the registry's (built-in
+/// and vault themes) in its order.
+pub(super) fn all_names(cx: &App) -> Vec<String> {
+    let mut out: Vec<String> = cx
+        .try_global::<UserThemes>()
+        .map(|u| u.names().map(str::to_string).collect())
+        .unwrap_or_default();
+    for config in ThemeRegistry::global(cx).sorted_themes() {
+        if !out.iter().any(|n| n == config.name.as_ref()) {
+            out.push(config.name.to_string());
+        }
+    }
+    out
+}
 
 fn settings_path() -> Option<PathBuf> {
     app_core::session::default_state_dir().map(|d| settings::settings_file(&d))
@@ -47,20 +64,96 @@ pub(super) fn saved_theme() -> Option<String> {
     }
 }
 
-/// Registers the built-in themes and applies the saved choice.
+/// `<state>/themes`, the user's themes.
+pub(super) fn themes_dir() -> Option<PathBuf> {
+    app_core::session::default_state_dir().map(|d| themegen::dir(&d))
+}
+
+/// The user's themes: every file in the themes folder, and the themes in
+/// them by name.
+#[derive(Default)]
+pub(super) struct UserThemes {
+    pub(super) files: Vec<UserTheme>,
+    configs: Vec<Rc<ThemeConfig>>,
+}
+
+impl Global for UserThemes {}
+
+/// The themes in a theme set's JSON.
+pub(super) fn parse_set(json: &str) -> Result<Vec<ThemeConfig>, String> {
+    serde_json::from_str::<ThemeSet>(json)
+        .map(|s| s.themes)
+        .map_err(|e| e.to_string())
+}
+
+impl UserThemes {
+    /// Rereads the themes folder.
+    pub(super) fn reload(cx: &mut App) {
+        let files = themes_dir().map(|d| themegen::list(&d)).unwrap_or_default();
+        Self::set(files, cx);
+    }
+
+    pub(super) fn set(files: Vec<UserTheme>, cx: &mut App) {
+        let mut configs: Vec<Rc<ThemeConfig>> = Vec::new();
+        for f in &files {
+            match parse_set(&f.json) {
+                Ok(themes) => {
+                    for t in themes {
+                        if !configs.iter().any(|c| c.name == t.name) {
+                            configs.push(Rc::new(t));
+                        }
+                    }
+                }
+                Err(e) => eprintln!("theme {}: {e}", f.file.display()),
+            }
+        }
+        cx.set_global(UserThemes { files, configs });
+    }
+
+    pub(super) fn get(cx: &App) -> &UserThemes {
+        cx.global::<UserThemes>()
+    }
+
+    /// The editable theme (made in the theme editor) called `name`.
+    pub(super) fn editable(&self, name: &str) -> Option<&UserTheme> {
+        self.files
+            .iter()
+            .find(|f| f.name == name && f.palette.is_some())
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.configs.iter().map(|c| c.name.as_ref())
+    }
+}
+
+/// A theme's configuration by name: the user's themes first.
+pub(super) fn find(name: &str, cx: &App) -> Option<Rc<ThemeConfig>> {
+    cx.try_global::<UserThemes>()
+        .and_then(|u| u.configs.iter().find(|c| c.name.as_ref() == name).cloned())
+        .or_else(|| ThemeRegistry::global(cx).themes().get(name).cloned())
+}
+
+/// Whether a theme of that name exists anywhere.
+pub(super) fn exists(name: &str, cx: &App) -> bool {
+    find(name, cx).is_some()
+}
+
+/// Registers the built-in themes, loads the user's and applies the saved
+/// choice.
 pub fn init(cx: &mut App) {
-    for set in [CATPPUCCIN, RUSTNOTES] {
-        if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(set) {
+    for set in themegen::built_in_sets() {
+        if let Err(e) = ThemeRegistry::global_mut(cx).load_themes_from_str(&set) {
             eprintln!("built-in themes: {e}");
         }
     }
+    UserThemes::reload(cx);
     apply(saved_theme().as_deref(), cx);
 }
 
 /// Applies a theme by name, or follows the system with `None` (or a name
 /// that is not registered). Returns whether the named theme was found.
-fn apply(name: Option<&str>, cx: &mut App) -> bool {
-    let config = name.and_then(|n| ThemeRegistry::global(cx).themes().get(n).cloned());
+pub(super) fn apply(name: Option<&str>, cx: &mut App) -> bool {
+    let config = name.and_then(|n| find(n, cx));
     match &config {
         Some(c) => Theme::update(cx, |t| t.apply_config(c)),
         None => {
@@ -120,9 +213,7 @@ impl Shell {
                 }
                 let saved = saved_theme();
                 if let Some(name) = saved
-                    && ThemeRegistry::global(cx)
-                        .themes()
-                        .contains_key(name.as_str())
+                    && exists(&name, cx)
                     && cx.theme().theme_name().as_ref() != name.as_str()
                 {
                     apply(Some(&name), cx);
@@ -145,8 +236,8 @@ impl Shell {
         let current = saved_theme();
         let mut names: Vec<(String, Option<String>)> =
             vec![("Follow system appearance".into(), None)];
-        for config in ThemeRegistry::global(cx).sorted_themes() {
-            names.push((config.name.to_string(), Some(config.name.to_string())));
+        for name in all_names(cx) {
+            names.push((name.clone(), Some(name)));
         }
         let q = query.trim().to_lowercase();
         names
@@ -157,6 +248,16 @@ impl Shell {
                 (format!("{mark}{label}").into(), Pick::Theme(name))
             })
             .collect()
+    }
+
+    /// Redraws what carries theme colours (editor decorations, reading
+    /// views) after a theme change.
+    pub(super) fn restyle_all(&mut self, cx: &mut Context<Self>) {
+        for open in self.docs.values_mut() {
+            open.restyle = true;
+            open.reading = None;
+        }
+        cx.notify();
     }
 
     pub(super) fn choose_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {
@@ -173,11 +274,7 @@ impl Shell {
             self.status = Some(format!("Could not save the theme choice: {e}").into());
         }
         // Editor decorations and reading views carry colours: redo them.
-        for open in self.docs.values_mut() {
-            open.restyle = true;
-            open.reading = None;
-        }
-        cx.notify();
+        self.restyle_all(cx);
     }
 }
 
@@ -283,9 +380,9 @@ mod tests {
     #[test]
     fn built_in_themes_load_and_hold_the_default() {
         let mut names = Vec::new();
-        for json in [super::CATPPUCCIN, super::RUSTNOTES] {
-            let set: gpui_component::ThemeSet = serde_json::from_str(json).unwrap();
-            let raw: serde_json::Value = serde_json::from_str(json).unwrap();
+        for json in app_core::themegen::built_in_sets() {
+            let set: gpui_component::ThemeSet = serde_json::from_str(&json).unwrap();
+            let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
             for (theme, written) in set.themes.iter().zip(raw["themes"].as_array().unwrap()) {
                 names.push(theme.name.to_string());
                 let back = serde_json::to_value(&theme.colors).unwrap();
@@ -297,6 +394,22 @@ mod tests {
         assert!(names.iter().any(|n| n == super::DEFAULT_THEME));
         assert!(names.iter().any(|n| n == "RustNotes Dark"));
         assert!(names.iter().any(|n| n == "RustNotes Light"));
+    }
+
+    /// A theme made in the theme editor loads, and keeps every colour too.
+    #[test]
+    fn user_themes_load_in_gpui_component() {
+        let dir = std::env::temp_dir();
+        let palette = app_core::themegen::Palette::built_in("Catppuccin Latte").unwrap();
+        let theme = app_core::themegen::UserTheme::new(&dir, "Mine", palette);
+        let themes = super::parse_set(&theme.json).unwrap();
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].name.as_ref(), "Mine");
+        let raw: serde_json::Value = serde_json::from_str(&theme.json).unwrap();
+        let back = serde_json::to_value(&themes[0].colors).unwrap();
+        for (key, value) in raw["themes"][0]["colors"].as_object().unwrap() {
+            assert_eq!(back.get(key), Some(value), "{key}");
+        }
     }
 
     /// Every colour key the importer writes is one gpui-component knows:

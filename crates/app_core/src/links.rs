@@ -27,6 +27,34 @@ pub fn link_at(text: &str, offset: usize) -> Option<LinkAt> {
         })
 }
 
+/// The target of a link written as a property value: `[[Cover.png]]`,
+/// `![[Cover.png|300]]`, `[alt](img/a b.png)`, `<img/a b.png>` or a plain
+/// path. Aliases, sizes and headings are left out; `None` for an empty
+/// value or a web address.
+pub fn property_link_target(value: &str) -> Option<String> {
+    let v = value.trim().trim_start_matches('!');
+    let target = if let Some(inner) = v.strip_prefix("[[").and_then(|r| r.strip_suffix("]]")) {
+        inner.split(['|', '#']).next().unwrap_or_default()
+    } else if let Some((_, rest)) = v.split_once("](").filter(|_| v.starts_with('['))
+        && let Some(url) = rest.strip_suffix(')')
+    {
+        url.trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .split('#')
+            .next()
+            .unwrap_or_default()
+    } else {
+        v.trim_start_matches('<').trim_end_matches('>')
+    };
+    let target = target.trim();
+    let web = target.contains("://") || target.starts_with("data:");
+    (!target.is_empty() && !web).then(|| {
+        // Markdown links may encode spaces.
+        target.replace("%20", " ")
+    })
+}
+
 /// The note a link from `source` opens, using Obsidian's best-candidate
 /// rules. `None` when no note matches.
 pub fn resolve_target(table: &LinkTable, target: &str, source: &str) -> Option<String> {
@@ -140,6 +168,22 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn property_values_as_links() {
+        for (value, want) in [
+            ("[[An Image.jpeg]]", Some("An Image.jpeg")),
+            ("![[img/a.png|300]]", Some("img/a.png")),
+            ("[[Note#Part|alias]]", Some("Note")),
+            ("[alt](img/a%20b.png)", Some("img/a b.png")),
+            ("[alt](<img/a b.png>)", Some("img/a b.png")),
+            ("  covers/x.webp ", Some("covers/x.webp")),
+            ("https://example.com/a.png", None),
+            ("[[ ]]", None),
+            ("", None),
+        ] {
+            assert_eq!(property_link_target(value).as_deref(), want, "{value}");
+        }
+    }
 
     const TEXT: &str =
         "# Top\n\nSee [[Ideas#Later|later]] and [x](Sub/B.md).\n\n## Later\nstuff ^blk\n";

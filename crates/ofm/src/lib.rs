@@ -168,6 +168,14 @@ pub fn parse(src: &str) -> Document {
     doc
 }
 
+/// Only the front matter block, if the note has one: cheaper than
+/// [`parse`], which reads the whole note.
+pub fn frontmatter(src: &str) -> Option<Frontmatter> {
+    let mut doc = Document::default();
+    parse_frontmatter(src, &mut doc);
+    doc.frontmatter
+}
+
 fn parse_frontmatter(src: &str, doc: &mut Document) -> usize {
     let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
     let Some(nl) = src[bom..].find('\n') else {
