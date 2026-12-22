@@ -132,23 +132,15 @@ fn take_http(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
 
 fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (http, args) = take_http(args)?;
-    let server = mcp::Server::new(parse_vaults(&args)?)?;
+    let server = mcp::Server::new_listing_in_background(parse_vaults(&args)?)?;
     for (id, watching, rescan) in server.watch_status() {
         // stderr only: stdout carries the MCP protocol.
         let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
         eprintln!("rustnotes mcp: vault '{id}': watching {watching}, full rescan {rescan}");
     }
-    for (id, result) in server.recover_incomplete() {
-        match result {
-            Ok(ids) if ids.is_empty() => {}
-            Ok(ids) => eprintln!(
-                "rustnotes mcp: vault '{id}': rolled back {} interrupted transaction(s): {}",
-                ids.len(),
-                ids.join(", ")
-            ),
-            Err(e) => eprintln!("rustnotes mcp: vault '{id}': recovery failed: {e}"),
-        }
-    }
+    // In the background: waiting for another writer's lock (a network share,
+    // iCloud) must not hold up `initialize`. Writes wait for it.
+    server.recover_in_background();
     server.warm_in_background();
     match http {
         None => server.serve_stdio()?,

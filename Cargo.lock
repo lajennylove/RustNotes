@@ -4725,6 +4725,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "uuid",
+ "vault",
 ]
 
 [[package]]

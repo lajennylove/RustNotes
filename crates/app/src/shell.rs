@@ -3,6 +3,7 @@
 
 mod about;
 mod attach;
+mod banner;
 mod bases;
 mod bookmarks;
 mod calendar;
@@ -295,6 +296,9 @@ pub struct Shell {
     /// WebAssembly plugins from the plugins folder.
     /// Images plugins show above notes, by note path.
     header_cache: plugins::HeaderCache,
+    /// Note banners by note path, and how far each is folded.
+    banner_cache: banner::BannerCache,
+    banner_folds: HashMap<String, banner::Fold>,
     theme_preview: theme::Preview,
     notes: Arc<[live::FileRef]>,
     _subscriptions: Vec<Subscription>,
@@ -382,18 +386,9 @@ impl Prepared {
             options.clone(),
         ) {
             Ok(server) => {
-                for (_, result) in server.recover_incomplete() {
-                    match result {
-                        Ok(undone) if !undone.is_empty() => {
-                            warning = Some(format!(
-                                "Rolled back {} interrupted change(s) from an earlier session.",
-                                undone.len()
-                            ))
-                        }
-                        Err(e) => warning = Some(format!("Recovery check failed: {e}")),
-                        _ => {}
-                    }
-                }
+                // In the background: waiting for another writer's lock (a
+                // network share, iCloud) must not hold the window. Writes wait.
+                server.recover_in_background();
                 let live = server.live(files::VAULT_ID).expect("configured vault");
                 (Some(Arc::new(server)), live)
             }
@@ -513,6 +508,8 @@ impl Shell {
             stacks: HashMap::new(),
             shortcuts: None,
             header_cache: Default::default(),
+            banner_cache: Default::default(),
+            banner_folds: HashMap::new(),
             theme_preview: Default::default(),
             notes,
             _subscriptions: subscriptions,
@@ -1604,8 +1601,9 @@ impl Shell {
                     .flex_col()
                     .children(toolbar)
                     .child(div().flex_1().min_h_0().child({
+                        let banner = self.render_banner(path, open.doc.text(), cx);
                         let shell = cx.entity().downgrade();
-                        Editor::new(&open.editor).h_full().bordered(false).on_paste(
+                        let editor = Editor::new(&open.editor).h_full().bordered(false).on_paste(
                             move |item, window, cx| {
                                 let items = attach::from_clipboard(item);
                                 if items.is_empty() {
@@ -1619,7 +1617,22 @@ impl Shell {
                                 });
                                 true
                             },
-                        )
+                        );
+                        match banner {
+                            Some(banner) => self.banner_area(
+                                path,
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(banner)
+                                    .child(div().flex_1().min_h_0().child(editor))
+                                    .into_any_element(),
+                                banner::Scroller::Editor(open.editor.clone()),
+                                cx,
+                            ),
+                            None => editor.into_any_element(),
+                        }
                     }))
                     // Files dropped on the editor become attachments.
                     .on_drop(

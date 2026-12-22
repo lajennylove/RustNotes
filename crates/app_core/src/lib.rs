@@ -5,6 +5,7 @@
 
 pub mod appsettings;
 pub mod backlinks;
+pub mod banner;
 pub mod bookmarks;
 pub mod canvas;
 pub mod commands;

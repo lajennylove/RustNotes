@@ -31,6 +31,9 @@ use std::time::{Duration, Instant, SystemTime};
 pub const RECOVERY_DAYS: u64 = 30;
 pub const RECOVERY_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// The wait on network shares and cloud-synced folders (iCloud, OneDrive...),
+/// where the other writer's files can take long to arrive.
+const SLOW_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
 /// A lock whose owner process is gone is only broken after this long without a
 /// heartbeat, in case the owner runs on another machine sharing the vault.
 const STALE_LOCK_AGE: Duration = Duration::from_secs(30);
@@ -303,6 +306,71 @@ fn parse_iso(s: &str) -> Option<SystemTime> {
 // Locking
 
 /// One mutex per vault inside this process; the lock folder covers other processes.
+/// How long to wait for the vault's write lock: longer on slow vaults
+/// (`vault::is_slow_path`, checked once per vault).
+fn lock_timeout(vault_root: &Path) -> Duration {
+    static SLOW: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    let known = SLOW
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .get(vault_root)
+        .copied();
+    let slow = known.unwrap_or_else(|| {
+        let slow = vault::is_slow_path(vault_root);
+        SLOW.get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .insert(vault_root.to_path_buf(), slow);
+        slow
+    });
+    if slow {
+        SLOW_LOCK_TIMEOUT
+    } else {
+        LOCK_TIMEOUT
+    }
+}
+
+/// Whether a background recovery of the vault is still running, and a
+/// signal for when it ends.
+type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+
+fn recovery_gate(vault_root: &Path) -> Gate {
+    static GATES: OnceLock<Mutex<HashMap<PathBuf, Gate>>> = OnceLock::new();
+    GATES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(vault_root.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+/// Runs [`recover_incomplete`] on its own thread and hands the result to
+/// `done`. Writes ([`run`]) to the vault wait until it has finished.
+pub fn recover_in_background(
+    vault_root: PathBuf,
+    done: impl FnOnce(Result<Vec<String>, ToolFailure>) + Send + 'static,
+) {
+    let gate = recovery_gate(&vault_root);
+    *gate.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    std::thread::spawn(move || {
+        let result = recover_incomplete(&vault_root);
+        *gate.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        gate.1.notify_all();
+        done(result);
+    });
+}
+
+fn wait_for_recovery(vault_root: &Path) {
+    let gate = recovery_gate(vault_root);
+    let mut pending = gate.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *pending {
+        pending = gate.1.wait(pending).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 fn process_lock(vault_root: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     LOCKS
@@ -478,7 +546,12 @@ fn check_no_symlinks(vault_root: &Path, rel: &str) -> Result<(), ToolFailure> {
 
 /// Applies `changes` to the vault at `vault_root` and returns the transaction id.
 pub fn run(vault_root: &Path, changes: Vec<Change>) -> Result<String, ToolFailure> {
-    run_with(vault_root, changes, LOCK_TIMEOUT, STALE_LOCK_AGE)
+    run_with(
+        vault_root,
+        changes,
+        lock_timeout(vault_root),
+        STALE_LOCK_AGE,
+    )
 }
 
 fn run_with(
@@ -493,6 +566,7 @@ fn run_with(
             "No changes were requested.",
         ));
     }
+    wait_for_recovery(vault_root);
     let state_root = vault_root.join(INTERNAL_DIRECTORY);
     let in_process = process_lock(vault_root);
     let _guard = in_process.lock().unwrap_or_else(|e| e.into_inner());
@@ -882,7 +956,7 @@ pub fn recover_incomplete(vault_root: &Path) -> Result<Vec<String>, ToolFailure>
     }
     let in_process = process_lock(vault_root);
     let _guard = in_process.lock().unwrap_or_else(|e| e.into_inner());
-    let _lock = acquire_lock(&state_root, LOCK_TIMEOUT, STALE_LOCK_AGE)?;
+    let _lock = acquire_lock(&state_root, lock_timeout(vault_root), STALE_LOCK_AGE)?;
     let mut recovered = Vec::new();
     for entry in std::fs::read_dir(&tx_dir).map_err(io_fail)?.flatten() {
         let root = entry.path();

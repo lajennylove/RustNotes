@@ -82,6 +82,19 @@ impl Server {
         Self::with_options(vaults, live::Options::default())
     }
 
+    /// Like [`Server::new`], but each vault is listed on a background thread,
+    /// so a server on a slow network share answers `initialize` at once
+    /// (clients give up after a few seconds); tool calls wait for the list.
+    pub fn new_listing_in_background(vaults: Vec<(String, PathBuf)>) -> Result<Self, String> {
+        Self::with_options(
+            vaults,
+            live::Options {
+                background_scan: true,
+                ..live::Options::default()
+            },
+        )
+    }
+
     /// Like [`Server::new`], with options for each vault's live view (the
     /// desktop app lists in the background so its window opens at once).
     pub fn with_options(
@@ -164,6 +177,30 @@ impl Server {
                 (v.id.clone(), r)
             })
             .collect()
+    }
+
+    /// [`Server::recover_incomplete`] on a thread per vault, reporting on
+    /// stderr. Writes to a vault wait until its recovery is done.
+    pub fn recover_in_background(&self) {
+        for v in self.vaults.values() {
+            let id = v.id.clone();
+            let live = v.live.clone();
+            txn::recover_in_background(v.root.clone(), move |result| match result {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => {
+                    live.rescan();
+                    eprintln!(
+                        "rustnotes mcp: vault '{id}': rolled back {} interrupted transaction(s): {}",
+                        ids.len(),
+                        ids.join(", ")
+                    );
+                }
+                Err(e) => eprintln!(
+                    "rustnotes mcp: vault '{id}': recovery failed: {}",
+                    e.message
+                ),
+            });
+        }
     }
 
     /// Journal entries of one vault, newest first (`recovery list`).

@@ -355,14 +355,26 @@ impl Shell {
                 });
             })
             .into_any_element();
-        div()
+        let banner = self
+            .docs
+            .get(path)
+            .and_then(|o| self.render_banner(path, o.doc.text(), cx));
+        let has_banner = banner.is_some();
+        let body = div()
             .size_full()
             .flex()
             .flex_col()
+            .children(banner)
             .children(props)
             .children(headers)
             .child(div().flex_1().min_h_0().child(view))
-            .into_any_element()
+            .into_any_element();
+        if has_banner {
+            let scroller = super::banner::Scroller::Reading(cache.view.clone());
+            self.banner_area(path, body, scroller, cx)
+        } else {
+            body
+        }
     }
 
     /// What the hover preview of a reading-view link shows.

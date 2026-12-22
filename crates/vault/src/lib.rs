@@ -14,7 +14,7 @@ use thiserror::Error;
 pub mod network;
 pub mod walk;
 
-pub use network::is_network_path;
+pub use network::{is_cloud_path, is_network_path, is_slow_path};
 
 /// Folders at the vault root that RustNotes must never list or modify through note APIs.
 pub const RESERVED_DIRS: &[&str] = &[".obsidian", ".obsidian-mcp", ".git", ".trash", ".backup"];

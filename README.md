@@ -11,6 +11,14 @@
   <a href="https://github.com/lajennylove/RustNotes/releases">Downloads</a>
 </p>
 
+<p align="center">
+  <img src="site/images/live-preview.jpg" alt="RustNotes editing a note in Live Preview, with the file tree and outline">
+</p>
+<p align="center">
+  <img src="site/images/reading-view.jpg" width="49%" alt="The reading view">
+  <img src="site/images/graph.jpg" width="49%" alt="The graph view">
+</p>
+
 This README is for people who want to build or work on RustNotes. For what
 the app does, with screenshots, see the [product page](https://lajennylove.github.io/RustNotes/).
 

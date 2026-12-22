@@ -75,6 +75,50 @@ pub fn is_network_path(path: &Path) -> bool {
     }
 }
 
+/// Folder names cloud-sync clients create for their synced folders, matched
+/// as one path component: Dropbox, Google Drive ("My Drive" inside it),
+/// Box, iCloud for Windows and OneDrive (any component starting with
+/// "OneDrive", e.g. "OneDrive - Company").
+const CLOUD_FOLDERS: &[&str] = &[
+    "Dropbox",
+    "Google Drive",
+    "My Drive",
+    "Box",
+    "iCloudDrive",
+    "iCloud Drive",
+];
+
+/// Whether `path` is in a folder a cloud service syncs (iCloud Drive,
+/// OneDrive, Dropbox, Google Drive, Box...), where files may have to be
+/// downloaded before they can be read. From the path alone:
+/// `~/Library/Mobile Documents` (iCloud) and `~/Library/CloudStorage` (the
+/// File Provider services) on macOS, the clients' folder names elsewhere.
+pub fn is_cloud_path(path: &Path) -> bool {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    cloud_components(&real) || cloud_components(path)
+}
+
+fn cloud_components(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let library = parts
+        .windows(2)
+        .any(|w| w[0] == "Library" && (w[1] == "Mobile Documents" || w[1] == "CloudStorage"));
+    library
+        || parts.iter().any(|p| {
+            CLOUD_FOLDERS.iter().any(|c| p.eq_ignore_ascii_case(c))
+                || p.to_ascii_lowercase().starts_with("onedrive")
+        })
+}
+
+/// Whether reaching `path` can take long: a network file system or a
+/// cloud-synced folder. Slow vaults get longer waits.
+pub fn is_slow_path(path: &Path) -> bool {
+    is_cloud_path(path) || is_network_path(path)
+}
+
 /// Undoes mountinfo's octal escapes (`\040` for a space).
 fn unescape(s: &str) -> String {
     let b = s.as_bytes();
@@ -143,6 +187,25 @@ fn mount_type_macos(mount_output: &str, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_folders() {
+        let icloud = "/Users/me/Library/Mobile Documents/iCloud~md~obsidian/Documents/Notes";
+        assert!(cloud_components(Path::new(icloud)));
+        assert!(cloud_components(Path::new(
+            "/Users/me/Library/CloudStorage/GoogleDrive-me@x.com/My Drive/kb"
+        )));
+        assert!(cloud_components(Path::new(
+            r"C:\Users\me\OneDrive - Company\kb"
+        )));
+        assert!(cloud_components(Path::new(r"C:\Users\me\iCloudDrive\kb")));
+        assert!(cloud_components(Path::new("/home/me/Dropbox/kb")));
+        assert!(!cloud_components(Path::new("/Users/me/Documents/kb")));
+        assert!(!cloud_components(Path::new(
+            "/Users/me/Library/Application Support/x"
+        )));
+        assert!(!cloud_components(Path::new("/home/me/Boxes/kb")));
+    }
 
     #[test]
     fn unc_paths() {
