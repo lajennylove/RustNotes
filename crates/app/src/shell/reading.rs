@@ -5,8 +5,9 @@
 use super::Shell;
 use app_core::reading::{self, Reading, Target};
 use gpui::{
-    AnyElement, AnyView, AppContext as _, Context, Entity, ImageSource, IntoElement, ListOffset,
-    ParentElement, Render, SharedString, SharedUri, Styled, Window, div, px,
+    AnyElement, AnyView, AppContext as _, Context, Entity, ImageSource, InteractiveElement as _,
+    IntoElement, ListOffset, ParentElement, Render, SharedString, SharedUri,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::text::{MarkdownExtensions, TaskToggleEvent, TextView, TextViewState};
@@ -319,9 +320,36 @@ impl Shell {
                         .rounded_md()
                 }))
         });
+        let weak_copy = weak.clone();
         let view = TextView::new(&cache.view)
             // Set on the element: it overrides the state's flag each frame.
             .scrollable(true)
+            // The block's language and a Copy button in its corner.
+            .code_block_actions(move |block, _window, cx| {
+                let code = block.code();
+                let weak = weak_copy.clone();
+                let theme = cx.theme();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(block.lang().filter(|l| !l.is_empty()))
+                    .child(
+                        div()
+                            .id("copy-code")
+                            .px_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.foreground).bg(theme.secondary_hover))
+                            .child("Copy")
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |shell, cx| shell.copy_code(&code, cx));
+                            }),
+                    )
+            })
             .size_full()
             .p_6()
             .markdown_extensions(EXTENSIONS.clone())
@@ -410,6 +438,7 @@ impl Shell {
                 reading::escape(&target)
             ),
             Target::Tag(tag) => format!("Click to search for **\\#{}**.", reading::escape(&tag)),
+            Target::Copy(_) => "Click to copy".into(),
             Target::External(url) => reading::escape(&url),
         }
     }
@@ -430,8 +459,16 @@ impl Shell {
                 self.go_to(source, None, &target, None, new_tab, window, cx)
             }
             Target::Tag(tag) => self.search_tag(&tag, window, cx),
+            Target::Copy(code) => self.copy_code(&code, cx),
             Target::External(url) => cx.open_url(&url),
         }
+    }
+
+    /// Puts code from the reading view on the clipboard.
+    pub(super) fn copy_code(&mut self, code: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()));
+        self.status = Some("Copied to the clipboard.".into());
+        cx.notify();
     }
 
     /// A checkbox clicked in the reading view: flips `[ ]` / `[x]` in the note.

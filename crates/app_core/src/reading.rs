@@ -103,6 +103,8 @@ pub enum Target {
     Missing { target: String },
     /// A `#tag`: opens a tag search.
     Tag(String),
+    /// Inline code: copies the code to the clipboard.
+    Copy(String),
     /// Anything else (web links): open outside the app.
     External(String),
 }
@@ -125,6 +127,8 @@ pub fn parse_url(url: &str) -> Target {
         }
     } else if let Some(rest) = url.strip_prefix("rn:tag/") {
         Target::Tag(decode(rest))
+    } else if let Some(rest) = url.strip_prefix("rn:copy/") {
+        Target::Copy(decode(rest))
     } else {
         Target::External(url.to_string())
     }
@@ -325,6 +329,27 @@ fn render_inner(text: &str, path: &str, cx: &Context, stack: &mut Vec<String>) -
             origins.push((range.start, found));
             edits.push((range, format!("{}\n", md.trim_end())));
         }
+    }
+    // Inline code becomes a link that copies it (Target::Copy). Spans
+    // inside or next to other rewrites (links, queries) and already-linked
+    // code are left alone.
+    for (range, inner) in code_spans(text, None) {
+        let taken = edits
+            .iter()
+            .any(|(r, _)| r.start <= range.end && range.start <= r.end && !r.is_empty());
+        let linked = text[..range.start].ends_with('[') && text[range.end..].starts_with("](");
+        if taken || linked || inner.trim().is_empty() {
+            continue;
+        }
+        // CommonMark drops one space on each side when both are there.
+        let code = match inner.strip_prefix(' ').and_then(|s| s.strip_suffix(' ')) {
+            Some(s) if !s.trim().is_empty() => s,
+            _ => inner.as_str(),
+        };
+        edits.push((
+            range.clone(),
+            format!("[{}](rn:copy/{})", &text[range], encode_uri_component(code)),
+        ));
     }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
 
@@ -540,6 +565,20 @@ pub fn base_blocks(text: &str) -> Vec<(Range<usize>, String)> {
 /// Inline Dataview queries, `` `= expression` `` (outside code blocks and
 /// frontmatter): (the span's range, the expression).
 pub fn inline_queries(text: &str) -> Vec<(Range<usize>, String)> {
+    code_spans(text, Some("="))
+        .into_iter()
+        .filter_map(|(range, inner)| {
+            let expr = inner.trim().strip_prefix('=')?.trim();
+            (!expr.is_empty()).then(|| (range, expr.to_string()))
+        })
+        .collect()
+}
+
+/// Inline code spans outside front matter and fenced blocks, one line each:
+/// (the span with its backticks, the code inside as written). With `needle`,
+/// only lines holding a backtick followed by it (optionally after a space)
+/// are scanned.
+fn code_spans(text: &str, needle: Option<&str>) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let body = ofm::parse(text).frontmatter.map_or(0, |f| f.range.end);
     let mut fence: Option<&str> = None;
@@ -561,7 +600,11 @@ pub fn inline_queries(text: &str) -> Vec<(Range<usize>, String)> {
             fence = Some(&t[..3]);
             continue;
         }
-        if !line.contains("`=") && !line.contains("` =") {
+        let wanted = match needle {
+            Some(n) => line.contains(&format!("`{n}")) || line.contains(&format!("` {n}")),
+            None => line.contains('`'),
+        };
+        if !wanted {
             continue;
         }
         let b = line.as_bytes();
@@ -591,12 +634,10 @@ pub fn inline_queries(text: &str) -> Vec<(Range<usize>, String)> {
             let Some(close) = close else {
                 break;
             };
-            let inner = line[open_end..close].trim();
-            if let Some(expr) = inner.strip_prefix('=')
-                && !expr.trim().is_empty()
-            {
-                out.push((start + i..start + close + run, expr.trim().to_string()));
-            }
+            out.push((
+                start + i..start + close + run,
+                line[open_end..close].to_string(),
+            ));
             i = close + run;
         }
     }
@@ -853,6 +894,24 @@ mod tests {
     }
 
     #[test]
+    fn inline_code_copies_itself() {
+        let table = LinkTable::new(["Note.md".to_string()]);
+        let load = |_: &str| None;
+        let cx = cx_with(&table, &load);
+        let text = "Run `cargo test` or `` a`b ``, see [`x`](https://x.y).\n```\n`not this`\n```\n";
+        let out = render(text, "Note.md", &cx).markdown;
+        assert!(
+            out.contains("Run [`cargo test`](rn:copy/cargo%20test) or [`` a`b ``](rn:copy/a%60b)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("[`x`](https://x.y)") && out.contains("\n`not this`\n"),
+            "{out}"
+        );
+        assert_eq!(parse_url("rn:copy/a%60b"), Target::Copy("a`b".into()));
+    }
+
+    #[test]
     fn base_blocks_and_embeds_go_through_the_renderer() {
         let text = "Intro\n```base\nviews:\n  - type: table\n```\n~~~js\n```base\n~~~\n![[Books.base#Shelf]]\n";
         let blocks = base_blocks(text);
@@ -933,7 +992,7 @@ mod tests {
         };
         let out = render(text, "Note.md", &cx).markdown;
         assert!(
-            out.starts_with("Rating DV[this.rating|true|Note.md], code `x = 1`, `$= js`\nDV[LIST [[Ideas]]|false|Note.md]\n```\n`= not here`"),
+            out.starts_with("Rating DV[this.rating|true|Note.md], code [`x = 1`](rn:copy/x%20%3D%201), [`$= js`](rn:copy/%24%3D%20js)\nDV[LIST [[Ideas]]|false|Note.md]\n```\n`= not here`"),
             "{out}"
         );
     }
