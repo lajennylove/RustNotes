@@ -336,8 +336,9 @@ fn push_field(fields: &mut Vec<(String, Value)>, key: String, value: Value) {
 fn day_in_name(name: &str) -> Option<Date> {
     let b = name.as_bytes();
     for i in 0..b.len() {
-        if i + 10 <= b.len()
-            && let Some(d) = parse_date(&name[i..i + 10])
+        // `get`: `i` may fall inside a multi-byte character (é, —).
+        if let Some(part) = name.get(i..i + 10)
+            && let Some(d) = parse_date(part)
             && !d.time
             && b[i + 7] == b'-'
         {
@@ -570,5 +571,10 @@ mod tests {
         assert!(day_in_name("2021-04-16").is_some());
         assert!(day_in_name("Journal 20210416").is_some());
         assert!(day_in_name("Note").is_none());
+        // Multi-byte characters before, inside and after the date.
+        assert!(day_in_name("Café — notas de la reunión").is_none());
+        assert!(day_in_name("Reunión — 2021-04-16").is_some());
+        assert!(day_in_name("Diário 2021-04-16 — São Paulo").is_some());
+        assert!(day_in_name("ñ2021-04-1ñ").is_none());
     }
 }

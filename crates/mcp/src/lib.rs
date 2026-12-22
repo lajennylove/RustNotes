@@ -343,7 +343,7 @@ impl Server {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": all_tool_definitions() })),
             "tools/call" => match params["name"].as_str() {
-                Some(name) => Ok(self.call_tool(name, &params["arguments"])),
+                Some(name) => Ok(self.call_tool_catching(name, &params["arguments"])),
                 None => Err((-32602, "Missing tool name".to_string())),
             },
             other => Err((-32601, format!("Method not found: {other}"))),
@@ -355,6 +355,32 @@ impl Server {
             }
         };
         Some(response)
+    }
+
+    /// `call_tool`, with a panic turned into an error result: a bug in one
+    /// tool must not take down the stdio loop or an HTTP worker (with every
+    /// worker gone, the server would accept connections and never answer).
+    /// A write interrupted this way is left like one interrupted by a crash,
+    /// and `recover_incomplete` rolls it back at the next start.
+    fn call_tool_catching(&self, name: &str, args: &Value) -> Value {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call_tool(name, args)))
+        {
+            Ok(v) => v,
+            Err(panic) => {
+                let why = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown panic");
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("{name} failed with an internal error: {why}. Please report it at https://github.com/lajennylove/RustNotes/issues")
+                    }],
+                    "isError": true
+                })
+            }
+        }
     }
 
     /// Serves MCP over stdin/stdout until stdin closes.

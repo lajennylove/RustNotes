@@ -105,3 +105,27 @@ fn bases_and_backlinks() {
     assert_eq!(d["linked"][0]["mentions"][0]["line"], 5);
     assert!(d["unlinked"].is_array());
 }
+
+/// File names with accents and dashes around a date (`file.day` scans the
+/// name): a panic here once killed the HTTP server's workers one by one.
+#[test]
+fn dataview_on_accented_names() {
+    let (dir, _) = server();
+    let vault = dir.path().join("vault");
+    for name in [
+        "Reunión — 2021-04-16.md",
+        "Café — notas.md",
+        "Diário 2021-04-17 — São Paulo.md",
+    ] {
+        std::fs::write(vault.join(name), "x\n").unwrap();
+    }
+    let s = mcp::Server::new(vec![("v".into(), vault)]).unwrap();
+    let r = s.call_tool(
+        "rustnotes_query_dataview",
+        &json!({"vault": "v", "query": "LIST WHERE file.day SORT file.day"}),
+    );
+    let md = data(&r)["markdown"].as_str().unwrap();
+    assert!(md.contains("Reunión — 2021-04-16"), "{md}");
+    assert!(md.contains("Diário 2021-04-17 — São Paulo"), "{md}");
+    assert!(!md.contains("Café"), "{md}");
+}
