@@ -1,0 +1,487 @@
+//! `.csv` and `.tsv` files open in a table tab: the first row is drawn as
+//! the header, a click selects a cell, a double-click edits it (Enter or
+//! leaving the cell keeps the edit, Esc drops it), and the toolbar adds or
+//! removes rows and columns. Every change is written at once with
+//! `if_match` through `app_core::csv`, which rewrites only the bytes that
+//! changed; outside changes reload the table.
+
+use super::Shell;
+use app_core::csv::{self, Table};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
+};
+use gpui_component::ActiveTheme as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{Disableable as _, Sizable as _};
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+const ROW_HEIGHT: f32 = 28.0;
+const GUTTER: f32 = 48.0;
+/// Files larger than this open in the system's app instead.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+pub(super) fn is_csv(path: &str) -> bool {
+    csv::is_csv(path)
+}
+
+pub(super) struct CsvDoc {
+    text: String,
+    etag: String,
+    stamp: Option<(u64, Option<SystemTime>)>,
+    table: Arc<Table>,
+    widths: Arc<Vec<f32>>,
+    selected: Option<(usize, usize)>,
+    scroll: UniformListScrollHandle,
+}
+
+/// The cell being edited.
+pub(super) struct CsvEdit {
+    path: String,
+    row: usize,
+    column: usize,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// Column widths from the longest values (first 2000 rows), within limits.
+fn widths(table: &Table) -> Vec<f32> {
+    let mut chars = vec![3usize; table.columns()];
+    for row in table.rows.iter().take(2000) {
+        for (i, c) in row.cells.iter().enumerate() {
+            let longest = c
+                .value
+                .lines()
+                .map(|l| l.chars().count())
+                .max()
+                .unwrap_or(0);
+            chars[i] = chars[i].max(longest);
+        }
+    }
+    chars
+        .into_iter()
+        .map(|n| (n as f32 * 7.5 + 20.0).clamp(70.0, 320.0))
+        .collect()
+}
+
+impl CsvDoc {
+    fn load(vault: &vault::Vault, path: &str) -> Result<Self, String> {
+        let content = vault
+            .read(path)
+            .map_err(|e| format!("Cannot open {path}: {e}"))?;
+        if content.bytes.len() > MAX_BYTES {
+            return Err(format!("{path} is too large to show here."));
+        }
+        let text = String::from_utf8(content.bytes)
+            .map_err(|_| format!("{path} is not UTF-8 text; open it in another app."))?;
+        let mut doc = CsvDoc {
+            text: String::new(),
+            etag: content.etag,
+            stamp: super::stamp(vault, path),
+            table: Arc::new(Table::parse("", ',')),
+            widths: Arc::new(Vec::new()),
+            selected: None,
+            scroll: UniformListScrollHandle::new(),
+        };
+        doc.set_text(path, text);
+        Ok(doc)
+    }
+
+    fn set_text(&mut self, path: &str, text: String) {
+        let table = Table::parse(&text, csv::delimiter_for(path, &text));
+        self.widths = Arc::new(widths(&table));
+        self.table = Arc::new(table);
+        self.text = text;
+        if let Some((r, c)) = self.selected
+            && (r >= self.table.rows.len() || c >= self.table.columns())
+        {
+            self.selected = None;
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn ensure_csv(&mut self, path: &str) -> bool {
+        if self.csvs.contains_key(path) {
+            return true;
+        }
+        match CsvDoc::load(&self.vault, path) {
+            Ok(doc) => {
+                self.csvs.insert(path.to_string(), doc);
+                true
+            }
+            Err(e) => {
+                self.status = Some(e.into());
+                false
+            }
+        }
+    }
+
+    /// Reloads shown tables that changed on disk. True if any did.
+    pub(super) fn check_csvs(&mut self) -> bool {
+        let shown = self.workspace.open_paths();
+        let editing = self.csv_edit.as_ref().map(|e| e.path.clone());
+        let vault = self.vault.clone();
+        let mut changed = false;
+        for (path, doc) in self.csvs.iter_mut() {
+            if !shown.contains(&path.as_str()) || editing.as_deref() == Some(path.as_str()) {
+                continue;
+            }
+            if super::stamp(&vault, path) != doc.stamp {
+                match CsvDoc::load(&vault, path) {
+                    Ok(fresh) => {
+                        doc.etag = fresh.etag;
+                        doc.stamp = fresh.stamp;
+                        doc.set_text(path, fresh.text);
+                    }
+                    Err(e) => self.status = Some(e.into()),
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn release_unused_csvs(&mut self) {
+        let shown: Vec<String> = self
+            .workspace
+            .open_paths()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        self.csvs.retain(|p, _| shown.contains(p));
+        if self
+            .csv_edit
+            .as_ref()
+            .is_some_and(|e| !shown.contains(&e.path))
+        {
+            self.csv_edit = None;
+        }
+    }
+
+    /// Applies an edit computed from the table and writes the file.
+    fn csv_change(&mut self, path: &str, edit: impl FnOnce(&Table, &str) -> Option<String>) {
+        let vault = self.vault.clone();
+        let Some(doc) = self.csvs.get_mut(path) else {
+            return;
+        };
+        let Some(text) = edit(&doc.table, &doc.text) else {
+            return;
+        };
+        match vault.write(path, text.as_bytes(), Some(&doc.etag)) {
+            Ok(etag) => {
+                doc.etag = etag;
+                doc.stamp = super::stamp(&vault, path);
+                doc.set_text(path, text);
+                self.live.refresh_paths(&[path]);
+            }
+            Err(e) => {
+                self.status = Some(
+                    match e {
+                        vault::VaultError::Conflict { .. } => {
+                            format!("{path} changed on disk; reloaded it, the edit was not saved.")
+                        }
+                        e => format!("Cannot save {path}: {e}"),
+                    }
+                    .into(),
+                );
+                if let Ok(fresh) = CsvDoc::load(&vault, path) {
+                    doc.etag = fresh.etag;
+                    doc.stamp = fresh.stamp;
+                    doc.set_text(path, fresh.text);
+                }
+            }
+        }
+    }
+
+    fn csv_start_edit(
+        &mut self,
+        path: &str,
+        row: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.csv_finish_edit(true, cx);
+        let Some(doc) = self.csvs.get_mut(path) else {
+            return;
+        };
+        doc.selected = Some((row, column));
+        let value = doc.table.value(row, column).to_string();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(value, window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, _window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.csv_finish_edit(true, cx);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        input.update(cx, |i, cx| i.focus(window, cx));
+        self.csv_edit = Some(CsvEdit {
+            path: path.to_string(),
+            row,
+            column,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Ends the cell edit, writing it when `keep`.
+    pub(super) fn csv_finish_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(edit) = self.csv_edit.take() else {
+            return;
+        };
+        if keep {
+            let value = edit.input.read(cx).value().to_string();
+            self.csv_change(&edit.path, |t, text| {
+                t.set(text, edit.row, edit.column, &value)
+            });
+        }
+        cx.notify();
+    }
+
+    fn csv_toolbar(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let doc = &self.csvs[path];
+        let selected = doc.selected;
+        let rows = doc.table.rows.len();
+        let columns = doc.table.columns();
+        let delimiter = match doc.table.delimiter {
+            ',' => "comma",
+            ';' => "semicolon",
+            '\t' => "tab",
+            _ => "other",
+        };
+        let button =
+            |id: &'static str, label: &'static str| Button::new(id).ghost().xsmall().label(label);
+        let p = path.to_string();
+        let add_row = cx.listener(move |this, _, _, cx| {
+            let at = this
+                .csvs
+                .get(&p)
+                .and_then(|d| d.selected)
+                .map_or(usize::MAX, |(r, _)| r + 1);
+            this.csv_change(&p, |t, text| Some(t.insert_row(text, at)));
+            cx.notify();
+        });
+        let p = path.to_string();
+        let add_column = cx.listener(move |this, _, _, cx| {
+            let at = this
+                .csvs
+                .get(&p)
+                .map(|d| d.selected.map_or(d.table.columns(), |(_, c)| c + 1))
+                .unwrap_or(0);
+            this.csv_change(&p, |t, text| Some(t.insert_column(text, at)));
+            cx.notify();
+        });
+        let p = path.to_string();
+        let remove_row = cx.listener(move |this, _, _, cx| {
+            if let Some((r, _)) = this.csvs.get(&p).and_then(|d| d.selected) {
+                this.csv_change(&p, |t, text| t.remove_row(text, r));
+            }
+            cx.notify();
+        });
+        let p = path.to_string();
+        let remove_column = cx.listener(move |this, _, _, cx| {
+            if let Some((_, c)) = this.csvs.get(&p).and_then(|d| d.selected) {
+                this.csv_change(&p, |t, text| Some(t.remove_column(text, c)));
+            }
+            cx.notify();
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(button("csv-add-row", "+ Row").on_click(add_row))
+            .child(button("csv-add-column", "+ Column").on_click(add_column))
+            .child(
+                button("csv-remove-row", "Delete row")
+                    .disabled(selected.is_none())
+                    .on_click(remove_row),
+            )
+            .child(
+                button("csv-remove-column", "Delete column")
+                    .disabled(selected.is_none())
+                    .on_click(remove_column),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{rows} rows · {columns} columns · {delimiter}-separated · double-click a cell to edit"
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_csv(&mut self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(doc) = self.csvs.get(path) else {
+            return div()
+                .p_4()
+                .child(format!("{path} is not loaded"))
+                .into_any_element();
+        };
+        let table = doc.table.clone();
+        let widths = doc.widths.clone();
+        let scroll = doc.scroll.clone();
+        let total: f32 = GUTTER + widths.iter().sum::<f32>() + 16.0;
+        let toolbar = self.csv_toolbar(path, cx);
+        let list_path = path.to_string();
+        let list = uniform_list(
+            "csv-rows",
+            table.rows.len().max(1),
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                range
+                    .map(|r| this.render_csv_row(&list_path, &table, &widths, r, cx))
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .track_scroll(&scroll);
+        let p = path.to_string();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(
+                div()
+                    .id("csv-table")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+                        if e.keystroke.key == "escape"
+                            && this.csv_edit.as_ref().is_some_and(|ed| ed.path == p)
+                        {
+                            this.csv_finish_edit(false, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(total))
+                            .min_w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(list),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_csv_row(
+        &self,
+        path: &str,
+        table: &Table,
+        widths: &[f32],
+        r: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let selected = self.csvs.get(path).and_then(|d| d.selected);
+        let editing = self
+            .csv_edit
+            .as_ref()
+            .filter(|e| e.path == path && e.row == r)
+            .map(|e| (e.column, e.input.clone()));
+        let header = r == 0;
+        let cells = (0..widths.len()).map(|c| {
+            let is_selected = selected == Some((r, c));
+            let cell = div()
+                .id(("csv-cell", r * widths.len() + c))
+                .w(px(widths[c]))
+                .h_full()
+                .flex()
+                .items_center()
+                .px_2()
+                .overflow_hidden()
+                .border_r_1()
+                .border_color(theme.border.opacity(0.5))
+                .when(is_selected, |d| {
+                    d.border_1().border_color(theme.primary).bg(theme.secondary)
+                });
+            match &editing {
+                Some((col, input)) if *col == c => cell
+                    .px_0()
+                    .child(Input::new(input).xsmall().appearance(false))
+                    .into_any_element(),
+                _ => {
+                    let value = table.value(r, c);
+                    // One line per cell; line breaks show as ⏎.
+                    let shown = if value.contains(['\n', '\r']) {
+                        value.replace("\r\n", " ⏎ ").replace(['\n', '\r'], " ⏎ ")
+                    } else {
+                        value.to_string()
+                    };
+                    let p = path.to_string();
+                    cell.child(div().truncate().child(shown))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                if e.click_count >= 2 {
+                                    this.csv_start_edit(&p, r, c, window, cx);
+                                } else {
+                                    this.csv_finish_edit(true, cx);
+                                    if let Some(doc) = this.csvs.get_mut(&p) {
+                                        doc.selected = Some((r, c));
+                                    }
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .into_any_element()
+                }
+            }
+        });
+        div()
+            .id(("csv-row", r))
+            .w_full()
+            .flex()
+            .h(px(ROW_HEIGHT))
+            .text_sm()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.5))
+            .when(header, |d| {
+                d.bg(theme.secondary)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .child(
+                div()
+                    .w(px(GUTTER))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .bg(theme.secondary)
+                    .child((r + 1).to_string()),
+            )
+            .children(cells)
+            .into_any_element()
+    }
+}

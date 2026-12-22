@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod commands;
 pub mod crash;
 pub mod csstheme;
+pub mod csv;
 pub mod daily;
 pub mod document;
 pub mod format;

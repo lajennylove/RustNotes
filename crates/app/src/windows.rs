@@ -1,7 +1,7 @@
 //! The app's windows: one per open vault, plus the vault manager. Opening a
 //! vault that already has a window brings that window forward.
 
-use crate::{manager, shell};
+use crate::{loading, manager};
 use app_core::settings::{self, Settings};
 use app_core::vaults;
 use gpui::{
@@ -98,22 +98,17 @@ pub fn open_vault(path: &Path, cx: &mut App) -> Result<Task<()>, String> {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return Ok(Task::ready(()));
     }
-    if !path.is_dir() {
-        return Err(format!(
-            "{} is not a folder (moved, deleted or offline?).",
-            path.display()
-        ));
-    }
-    let vault =
-        vault::Vault::open(&path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    // The folder is checked and read in the background (`loading.rs`): a
+    // network share can take many seconds to answer, and the window shows a
+    // loading screen meanwhile. Failures close it and show the manager.
     let title = vaults::name(&path);
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let task = cx.open_window(
         window_options(bounds, format!("{title} - RustNotes")),
         move |window, cx| {
             let handle = window.window_handle();
-            cx.global_mut::<Open>().vaults.push((path, handle));
-            let view = cx.new(|cx| shell::Shell::new(vault, window, cx));
+            cx.global_mut::<Open>().vaults.push((path.clone(), handle));
+            let view = cx.new(|cx| loading::VaultWindow::new(path, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         },
     );

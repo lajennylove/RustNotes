@@ -43,7 +43,10 @@ pub(super) fn is_note(path: &str) -> bool {
 /// Files RustNotes shows in a tab of its own (the rest open in the
 /// system's app).
 pub(super) fn opens_in_app(path: &str) -> bool {
-    is_note(path) || super::canvas::is_canvas(path) || super::bases::is_base(path)
+    is_note(path)
+        || super::canvas::is_canvas(path)
+        || super::bases::is_base(path)
+        || super::csvview::is_csv(path)
 }
 
 pub(super) fn parent(path: &str) -> &str {

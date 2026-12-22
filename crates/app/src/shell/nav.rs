@@ -164,16 +164,14 @@ impl Shell {
     }
 
     /// Restores the last layout for this vault, if one was saved.
-    pub(super) fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.session_file.clone() else {
-            return;
-        };
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            return;
-        };
-        let vault = self.vault.clone();
-        let exists = |p: &str| vault.resolve(p).map(|p| p.is_file()).unwrap_or(false);
-        let Some(s) = Session::from_json(&text, exists) else {
+    /// `session` was read and checked by `Prepared::load`.
+    pub(super) fn restore_session(
+        &mut self,
+        session: Option<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = session else {
             return;
         };
         self.workspace = s.workspace;

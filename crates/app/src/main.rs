@@ -11,6 +11,7 @@
 
 mod appmenu;
 mod icons;
+mod loading;
 mod manager;
 mod shell;
 mod windows;
@@ -35,7 +36,9 @@ fn main() {
         shell::theme::init(cx);
         appmenu::init(cx);
         windows::init(cx);
-        let target = arg.or_else(|| windows::known().last_vault().filter(|p| p.is_dir()));
+        // Not checked here: a vault on a sleeping network share would keep
+        // every window from showing. Its window checks it in the background.
+        let target = arg.or_else(|| windows::known().last_vault());
         match target {
             Some(path) => match windows::open_vault(&path, cx) {
                 Ok(task) => task.detach(),

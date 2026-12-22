@@ -7,6 +7,7 @@ mod bases;
 mod bookmarks;
 mod calendar;
 mod canvas;
+mod csvview;
 mod drag;
 mod extensions;
 mod files;
@@ -244,6 +245,9 @@ pub struct Shell {
     bookmarks: bookmarks::BookmarkFile,
     /// Open `.canvas` files, by path.
     canvases: HashMap<String, canvas::CanvasDoc>,
+    /// `.csv`/`.tsv` tables (`csvview.rs`) and the cell being edited.
+    csvs: HashMap<String, csvview::CsvDoc>,
+    csv_edit: Option<csvview::CsvEdit>,
     /// Open `.base` files, by path, and the vault data they share.
     bases: HashMap<String, bases::BaseDoc>,
     base_data: bases::SharedData,
@@ -317,23 +321,47 @@ fn file_name(path: &str) -> &str {
     name.strip_suffix(".md").unwrap_or(name)
 }
 
-impl Shell {
-    pub fn new(vault: vault::Vault, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        media::set_root(window, vault.root());
-        let vault = Arc::new(vault);
+/// Everything a vault window needs from the file system before it can show
+/// the vault, read off the UI thread (`Prepared::load`): on a network share
+/// that is asleep or reconnecting the first touch can take many seconds, and
+/// the window shows a loading screen meanwhile (`loading.rs`).
+pub struct Prepared {
+    vault: vault::Vault,
+    source_mode: bool,
+    hotkeys: Option<String>,
+    session_file: Option<std::path::PathBuf>,
+    session: Option<app_core::session::Session>,
+    recovery: Option<app_core::recovery::Recovery>,
+    server: Option<Arc<mcp::Server>>,
+    live: Arc<live::LiveVault>,
+    warning: Option<String>,
+}
+
+impl Prepared {
+    /// Opens the vault at `path` (absolute). Blocks: run it in the background.
+    pub fn load(path: &std::path::Path) -> Result<Prepared, String> {
+        if !path.is_dir() {
+            return Err(format!(
+                "{} is not a folder (moved, deleted or offline?).",
+                path.display()
+            ));
+        }
+        let vault =
+            vault::Vault::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
         let source_mode = app_core::appsettings::AppSettings::load(vault.root()).source_mode;
         let hotkeys = std::fs::read_to_string(vault.root().join(".obsidian/hotkeys.json")).ok();
-        let (keymap, mut warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
-        let plugin_warning = plugins::ensure_loaded(cx);
-        if warning.is_none() {
-            warning = plugin_warning;
-        }
+        let mut warning = None;
 
         // Share the server's watcher; finish any write an earlier crash left
         // half done before showing files.
         let root = std::fs::canonicalize(vault.root()).unwrap_or_else(|_| vault.root().into());
         let session_file = app_core::session::default_state_dir()
             .map(|dir| app_core::session::session_file(&dir, &root));
+        let session = session_file.as_ref().and_then(|file| {
+            let text = std::fs::read_to_string(file).ok()?;
+            let exists = |p: &str| vault.resolve(p).map(|p| p.is_file()).unwrap_or(false);
+            app_core::session::Session::from_json(&text, exists)
+        });
         let recovery = recovery::open(&root);
         // List in the background: on a network share that can take seconds,
         // and the window should not wait for it.
@@ -363,11 +391,43 @@ impl Shell {
             }
             Err(e) => {
                 warning = Some(format!("File actions are off: {e}"));
-                let live =
-                    live::LiveVault::open(vault.root(), options).expect("vault folder is readable");
+                let live = live::LiveVault::open(vault.root(), options)
+                    .map_err(|e| format!("Cannot list {}: {e}", path.display()))?;
                 (None, Arc::new(live))
             }
         };
+        Ok(Prepared {
+            vault,
+            source_mode,
+            hotkeys,
+            session_file,
+            session,
+            recovery,
+            server,
+            live,
+            warning,
+        })
+    }
+}
+
+impl Shell {
+    pub fn new(prepared: Prepared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Prepared {
+            vault,
+            source_mode,
+            hotkeys,
+            session_file,
+            session,
+            recovery,
+            server,
+            live,
+            mut warning,
+        } = prepared;
+        media::set_root(window, vault.root());
+        let vault = Arc::new(vault);
+        let (keymap, keymap_warning) = Keymap::new(hotkeys.as_deref(), cfg!(target_os = "macos"));
+        let plugin_warning = plugins::ensure_loaded(cx);
+        warning = warning.or(keymap_warning).or(plugin_warning);
 
         let overlay_input = cx.new(|cx| InputState::new(window, cx));
         let search_input =
@@ -414,6 +474,8 @@ impl Shell {
             side: Side::Files,
             bookmarks: Default::default(),
             canvases: HashMap::new(),
+            csvs: HashMap::new(),
+            csv_edit: None,
             bases: HashMap::new(),
             base_data: None,
             base_data_task: None,
@@ -452,7 +514,7 @@ impl Shell {
             shell.rebuild_tree_in_background(cx);
         }
         shell.load_vault_themes(cx);
-        shell.restore_session(window, cx);
+        shell.restore_session(session, window, cx);
         shell.focus.focus(window, cx);
         shell.focus_active_editor(window, cx);
         cx.defer_in(window, |this, window, cx| {
@@ -472,6 +534,9 @@ impl Shell {
         }
         if bases::is_base(path) {
             return self.ensure_base(path);
+        }
+        if csvview::is_csv(path) {
+            return self.ensure_csv(path);
         }
         let doc = match Document::open(&self.vault, path) {
             Ok(d) => d,
@@ -598,6 +663,7 @@ impl Shell {
     /// Saves and forgets documents no tab shows any more.
     fn release_unused_docs(&mut self) {
         self.release_unused_canvases();
+        self.release_unused_csvs();
         self.release_unused_bases();
         let shown: Vec<String> = self
             .workspace
@@ -662,6 +728,7 @@ impl Shell {
             self.rebuild_tree_in_background(cx);
         }
         changed |= self.check_canvases();
+        changed |= self.check_csvs();
         changed |= self.check_bases();
         // Obsidian may change bookmarks.json while both are open.
         if self.side == Side::Bookmarks && self.sidebar {
@@ -1774,9 +1841,12 @@ impl Shell {
             .border_color(theme.border)
             .text_color(theme.muted_foreground)
             .when_some(active.clone(), |d, path| {
-                // Bases are read only: nothing to save.
+                // Bases are read only: nothing to save. Tables save each
+                // change at once.
                 let state = if bases::is_base(&path) {
                     "read only"
+                } else if csvview::is_csv(&path) {
+                    "saved"
                 } else if dirty {
                     "unsaved"
                 } else {
@@ -1985,6 +2055,7 @@ impl Render for Shell {
                             Some(p) if self.bases.contains_key(&p) => {
                                 Some(self.render_base(&p, cx))
                             }
+                            Some(p) if self.csvs.contains_key(&p) => Some(self.render_csv(&p, cx)),
                             _ => None,
                         }
                     };
