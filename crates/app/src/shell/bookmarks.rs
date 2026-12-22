@@ -21,16 +21,26 @@ pub(super) struct BookmarkFile {
     stamp: Option<(SystemTime, u64)>,
 }
 
+/// bookmarks.json's modification time and size.
+pub(super) fn bookmarks_stamp(vault: &vault::Vault) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(vault.root().join(".obsidian").join(bookmarks::FILE)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 impl Shell {
     fn bookmarks_stamp(&self) -> Option<(SystemTime, u64)> {
-        let meta =
-            std::fs::metadata(self.vault.root().join(".obsidian").join(bookmarks::FILE)).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+        bookmarks_stamp(&self.vault)
     }
 
     /// Rereads the file if it changed since it was last read.
     pub(super) fn refresh_bookmarks(&mut self) -> bool {
         let stamp = self.bookmarks_stamp();
+        self.refresh_bookmarks_at(stamp)
+    }
+
+    /// [`Shell::refresh_bookmarks`] with the file's time and size `stamp`
+    /// already read (on the background executor).
+    pub(super) fn refresh_bookmarks_at(&mut self, stamp: Option<(SystemTime, u64)>) -> bool {
         if self.bookmarks.data.is_some() && stamp == self.bookmarks.stamp {
             return false;
         }

@@ -913,6 +913,130 @@ pub fn table_enter(text: &str, cursor: usize) -> Option<crate::format::Edit> {
     })
 }
 
+/// A table row's cells in `line`: where each cell starts (after its pipe)
+/// and its text without the spaces around it (an empty cell: the spot after
+/// its first space). Pipes in code spans, wikilinks and `\|` do not split
+/// cells.
+fn cell_spans(line: &str) -> Vec<(usize, Range<usize>)> {
+    let b = line.as_bytes();
+    let (mut pipes, mut code, mut link) = (Vec::new(), false, 0usize);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'`' => code = !code,
+            b'[' if !code && b.get(i + 1) == Some(&b'[') => {
+                link += 1;
+                i += 1;
+            }
+            b']' if !code && link > 0 && b.get(i + 1) == Some(&b']') => {
+                link -= 1;
+                i += 1;
+            }
+            b'|' if !code && link == 0 => pipes.push(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    let indent = line.len() - line.trim_start().len();
+    let leading = pipes.first() == Some(&indent);
+    let mut bounds: Vec<usize> = Vec::new();
+    if !leading {
+        bounds.push(indent);
+    }
+    bounds.extend(pipes.iter().map(|p| p + 1));
+    let trailing = pipes
+        .last()
+        .is_some_and(|&p| line[p + 1..].trim().is_empty());
+    let mut ends: Vec<usize> = pipes.clone();
+    if !trailing {
+        ends.push(line.len());
+    }
+    bounds
+        .into_iter()
+        .zip(ends.into_iter().skip(usize::from(leading)))
+        .filter(|(s, e)| s <= e)
+        .map(|(s, e)| {
+            let seg = &line[s..e];
+            let text = seg.trim();
+            if text.is_empty() {
+                let at = (s + 1).min(e);
+                (s, at..at)
+            } else {
+                let from = s + seg.len() - seg.trim_start().len();
+                (s, from..from + text.len())
+            }
+        })
+        .collect()
+}
+
+/// What Tab (`back`: Shift+Tab) does with the cursor at `cursor` on a
+/// table's line, as in Obsidian: the next (previous) cell's text is
+/// selected, across rows and skipping the delimiter row; Tab in the last
+/// cell adds a row ([`table_enter`]). `None` outside tables.
+pub fn table_tab(text: &str, cursor: usize, back: bool) -> Option<crate::format::Edit> {
+    let skip = skipped_blocks(text);
+    let table = tables(text, &skip)
+        .into_iter()
+        .find(|p| p.block.start <= cursor && cursor <= p.block.end)?;
+    let rows: Vec<(usize, &str)> = lines(&text[table.block.clone()])
+        .map(|(s, l)| (table.block.start + s, l))
+        .collect();
+    // Every cell of the table in order, skipping the delimiter row: where
+    // it starts and its text.
+    let cells: Vec<(usize, Range<usize>)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 1)
+        .flat_map(|(_, &(s, l))| {
+            cell_spans(l)
+                .into_iter()
+                .map(move |(c, r)| (s + c, s + r.start..s + r.end))
+        })
+        .collect();
+    let row = rows
+        .iter()
+        .rposition(|&(s, _)| s <= cursor)
+        .filter(|&i| cursor <= rows[i].0 + rows[i].1.len())?;
+    // The cursor's cell: the last one starting at or before it (on the
+    // delimiter row, the header's last cell).
+    let limit = if row == 1 { rows[1].0 } else { cursor };
+    let at = cells
+        .iter()
+        .rposition(|(start, _)| *start <= limit)
+        .unwrap_or(0);
+    let cells: Vec<Range<usize>> = cells.into_iter().map(|(_, r)| r).collect();
+    let select = |r: &Range<usize>| crate::format::Edit {
+        range: cursor..cursor,
+        text: String::new(),
+        select: r.clone(),
+    };
+    if back {
+        return Some(select(&cells[at.checked_sub(1)?]));
+    }
+    match cells.get(at + 1) {
+        Some(next) => Some(select(next)),
+        None => {
+            // A new row below the last, its first cell ready for text.
+            let Object::Table { align, .. } = &table.object else {
+                return None;
+            };
+            let end = rows.last()?.0 + rows.last()?.1.len();
+            let eol = if text[end..].starts_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let first = end + eol.len() + 2;
+            Some(crate::format::Edit {
+                range: end..end,
+                text: format!("{eol}|{}", "  |".repeat(align.len().max(1))),
+                select: first..first,
+            })
+        }
+    }
+}
+
 /// What Enter does at `cursor` (no selection) on a list item, task or
 /// quote line, as in Obsidian: the text after the cursor goes to a new
 /// item with the same marker (`- `, `- [ ] ` unticked, `2. ` after `1. `,
@@ -1416,5 +1540,37 @@ mod tests {
         assert!(run("plain\n", 5).is_none());
         // Windows line endings.
         assert_eq!(run("- a\r\n", 3).unwrap().0, "- a\r\n- \r\n");
+    }
+
+    #[test]
+    fn tab_moves_between_table_cells() {
+        let text = "| a | bb |\n| - | - |\n| 1 | 22 |\n|  |  |\n\nafter\n";
+        let cell = |r: &Range<usize>| text[r.clone()].to_string();
+        let tab = |at: usize, back: bool| table_tab(text, at, back).unwrap();
+        // From the first cell to the second, selecting its text.
+        let e = tab(2, false);
+        assert!(e.text.is_empty());
+        assert_eq!(cell(&e.select), "bb");
+        // From the end of a row to the first cell of the next, past the delimiter row.
+        let e = tab(text.find("bb").unwrap() + 2, false);
+        assert_eq!(cell(&e.select), "1");
+        // Into an empty cell: the spot after its first space.
+        let e = tab(text.find("22").unwrap(), false);
+        assert_eq!(&text[e.select.start - 2..e.select.start + 1], "|  ");
+        // Back: the previous cell.
+        let e = tab(text.find("22").unwrap(), true);
+        assert_eq!(cell(&e.select), "1");
+        let e = tab(text.find("1 |").unwrap(), true);
+        assert_eq!(cell(&e.select), "bb");
+        // Nothing before the first cell.
+        assert!(table_tab(text, 2, true).is_none());
+        // Tab in the last cell adds a row.
+        let last = text.find("\n\nafter").unwrap() - 2;
+        let e = tab(last, false);
+        assert_eq!(e.text, "\n|  |  |");
+        // Pipes in code do not split cells; no leading pipes work too.
+        assert_eq!(cell_spans("| `a|b` | c |").len(), 2);
+        assert_eq!(cell_spans("a | b").len(), 2);
+        assert!(table_tab(text, text.find("after").unwrap(), false).is_none());
     }
 }

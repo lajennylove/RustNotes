@@ -70,6 +70,28 @@ fn edit_for(id: &str, text: &str, sel: std::ops::Range<usize>) -> Option<Edit> {
     })
 }
 
+/// Applies `edit` to `state` (whose text is `text`): its bytes as one undo
+/// step, then its selection. An edit that only moves the selection leaves
+/// the text and the undo history alone.
+fn apply_edit(
+    state: &mut EditorState,
+    text: &str,
+    edit: Edit,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    if !(edit.range.is_empty() && edit.text.is_empty()) {
+        let utf16 = |i: usize| text[..i].encode_utf16().count();
+        state.replace_text_in_range(
+            Some(utf16(edit.range.start)..utf16(edit.range.end)),
+            &edit.text,
+            window,
+            cx,
+        );
+    }
+    state.set_selected_range(edit.select, cx);
+}
+
 /// Bytes two strings share at the start, on a character boundary.
 /// Replacing `range` of `text` with `new`, narrowed to the bytes that
 /// differ: (range to replace, its new text).
@@ -176,15 +198,38 @@ impl Shell {
             let Some(edit) = edit else {
                 return false;
             };
-            let utf16 = |i: usize| text[..i].encode_utf16().count();
-            state.replace_text_in_range(
-                Some(utf16(edit.range.start)..utf16(edit.range.end)),
-                &edit.text,
-                window,
-                cx,
-            );
-            state.set_selected_range(edit.select, cx);
+            apply_edit(state, &text, edit, window, cx);
             true
+        })
+    }
+
+    /// Tab (`back`: Shift+Tab) in `editor` on a table's line in Live
+    /// Preview: selects the next (previous) cell, adding a row after the
+    /// last (`app_core::livepreview::table_tab`). False elsewhere: the
+    /// editor indents as usual.
+    pub(super) fn table_tab(
+        &mut self,
+        editor: &Entity<EditorState>,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.source_mode {
+            return false;
+        }
+        editor.update(cx, |state, cx| {
+            let sel = state.selected_range();
+            let text = state.value().to_string();
+            // From a selected cell, start at its end (forward) or start.
+            let at = if back { sel.start } else { sel.end };
+            match app_core::livepreview::table_tab(&text, at, back) {
+                Some(edit) => {
+                    apply_edit(state, &text, edit, window, cx);
+                    true
+                }
+                // In the table but nowhere to go (Shift+Tab in the first cell).
+                None => app_core::livepreview::table_enter(&text, at).is_some(),
+            }
         })
     }
 

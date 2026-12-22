@@ -83,6 +83,8 @@ struct OpenDoc {
     styled_generation: u64,
     /// Live Preview tokens for this editor ([`live`]).
     live: live_preview::Live,
+    /// An autosave is being written on the background executor.
+    saving: bool,
     _subscription: Subscription,
     _live_observer: Subscription,
 }
@@ -249,6 +251,8 @@ pub struct Shell {
     rows: Vec<Row>,
     expanded: HashSet<String>,
     seen_generation: u64,
+    /// Open notes' sizes and times are being read on the background executor.
+    checking_disk: bool,
     tree_scroll: UniformListScrollHandle,
     side: Side,
     bookmarks: bookmarks::BookmarkFile,
@@ -475,6 +479,7 @@ impl Shell {
             rows: Vec::new(),
             expanded: HashSet::new(),
             seen_generation: 0,
+            checking_disk: false,
             tree_scroll: UniformListScrollHandle::new(),
             side: Side::Files,
             bookmarks: Default::default(),
@@ -618,6 +623,7 @@ impl Shell {
                 restyle: true,
                 styled_generation: 0,
                 live,
+                saving: false,
                 _subscription: subscription,
                 _live_observer: live_observer,
             },
@@ -729,8 +735,46 @@ impl Shell {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Vec<String> = self.docs.keys().cloned().collect();
         let mut changed = false;
-        for path in paths {
-            changed |= self.check_disk(&path, window, cx);
+        for path in &paths {
+            self.autosave_in_background(path, cx);
+        }
+        // File times are read off the UI thread: on a network share each
+        // look can take a tenth of a second or more.
+        if !self.checking_disk {
+            self.checking_disk = true;
+            let vault = self.vault.clone();
+            // Obsidian may change bookmarks.json while both are open.
+            let marks = self.side == Side::Bookmarks && self.sidebar;
+            let task = cx.background_spawn(async move {
+                let stamps = paths
+                    .into_iter()
+                    .map(|p| {
+                        let s = stamp(&vault, &p);
+                        (p, s)
+                    })
+                    .collect::<Vec<_>>();
+                let marks = marks.then(|| bookmarks::bookmarks_stamp(&vault));
+                (stamps, marks)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let (stamps, marks) = task.await;
+                let _ = this.update_in(cx, |s, window, cx| {
+                    s.checking_disk = false;
+                    let mut changed = false;
+                    if let Some(stamp) = marks {
+                        changed |= s.refresh_bookmarks_at(stamp);
+                    }
+                    for (path, now) in stamps {
+                        if s.docs.get(&path).is_some_and(|o| !o.saving) {
+                            changed |= s.react_to_disk(&path, now, window, cx);
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
@@ -738,30 +782,102 @@ impl Shell {
         changed |= self.check_canvases();
         changed |= self.check_csvs();
         changed |= self.check_bases();
-        // Obsidian may change bookmarks.json while both are open.
-        if self.side == Side::Bookmarks && self.sidebar {
-            changed |= self.refresh_bookmarks();
-        }
         self.save_session();
         if changed {
             cx.notify();
         }
     }
 
-    /// Autosaves `path` if due, then reacts to changes on disk: a clean note
-    /// reloads, an edited one reports the conflict. True if anything changed.
-    fn check_disk(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut changed = false;
-        let path = path.to_string();
-        let due = self.docs[&path]
+    /// Autosaves `path` on the background executor if due: the editor
+    /// keeps taking keys while a network share writes. Edits made meanwhile
+    /// stay unsaved and are saved by a later tick.
+    fn autosave_in_background(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(open) = self.docs.get_mut(path) else {
+            return;
+        };
+        let due = open
             .last_edit
             .is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER);
-        if due {
-            self.save(&path);
+        if !due || open.saving {
+            return;
+        }
+        open.saving = true;
+        open.last_edit = None;
+        let mut copy = open.doc.clone();
+        let (vault, live, rel) = (self.vault.clone(), self.live.clone(), path.to_string());
+        let task = cx.background_spawn(async move {
+            let outcome = copy.save(&vault);
+            let now = stamp(&vault, &rel);
+            if matches!(outcome, Ok(SaveOutcome::Saved)) {
+                live.refresh_paths(&[&rel]);
+            }
+            (copy, outcome, now)
+        });
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let (copy, outcome, now) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let Some(open) = s.docs.get_mut(&path) else {
+                    return;
+                };
+                open.saving = false;
+                open.doc.adopt_save(&copy);
+                match outcome {
+                    Ok(SaveOutcome::Saved) => {
+                        open.stamp = now;
+                        s.snapshot(&path, copy.text(), app_core::recovery::INTERVAL_MS);
+                    }
+                    Ok(SaveOutcome::Unchanged) => {}
+                    Ok(SaveOutcome::Conflict) => {
+                        s.status = Some(
+                            format!(
+                                "{path} changed outside RustNotes. Choose which version to keep."
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(e) => {
+                        // Tried again by a later tick.
+                        open.last_edit = Some(Instant::now());
+                        s.status = Some(format!("Cannot save {path}: {e}").into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves `path` if it has unsaved edits, then reacts to changes on disk.
+    /// Blocks: for moves and the like, not for every tick.
+    fn check_disk(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if self
+            .docs
+            .get(path)
+            .is_some_and(|o| o.last_edit.is_some() && !o.saving)
+        {
+            self.save(path);
             changed = true;
         }
-        let now = stamp(&self.vault, &path);
-        let open = self.docs.get_mut(&path).unwrap();
+        let now = stamp(&self.vault, path);
+        changed | self.react_to_disk(path, now, window, cx)
+    }
+
+    /// Reacts to `path`'s file size and time `now`: a clean note reloads, an
+    /// edited one reports the conflict. True if anything changed.
+    fn react_to_disk(
+        &mut self,
+        path: &str,
+        now: Option<(u64, Option<SystemTime>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = false;
+        let path = path.to_string();
+        let Some(open) = self.docs.get_mut(&path) else {
+            return false;
+        };
         if now == open.stamp {
             return changed;
         }
@@ -1612,6 +1728,23 @@ impl Shell {
                                 && !action.shift
                                 && this.smart_enter(&editor, window, cx)
                             {
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
+                    // Tab and Shift+Tab move between table cells.
+                    .capture_action(cx.listener({
+                        let editor = open.editor.clone();
+                        move |this, _: &gpui_base::input::IndentInline, window, cx| {
+                            if this.table_tab(&editor, false, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
+                    .capture_action(cx.listener({
+                        let editor = open.editor.clone();
+                        move |this, _: &gpui_base::input::OutdentInline, window, cx| {
+                            if this.table_tab(&editor, true, window, cx) {
                                 cx.stop_propagation();
                             }
                         }

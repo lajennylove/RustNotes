@@ -452,3 +452,145 @@ fn edits_save_byte_for_byte(cx: &mut TestAppContext) {
         .replace("- item one\r\n", "- item one\r\n- item two\r\n");
     assert_eq!(saved, want);
 }
+
+// ---- Tab between table cells ----
+
+impl Harness {
+    fn selected(&mut self) -> String {
+        let editor = self.editor();
+        let r = self.cx.read(|cx| editor.read(cx).selected_range());
+        self.text()[r].to_string()
+    }
+}
+
+#[gpui::test]
+fn tab_moves_through_table_cells_and_adds_rows(cx: &mut TestAppContext) {
+    let mut h = Harness::new(TABLE, cx);
+    // A click on the drawn table puts the cursor after it (the end of the
+    // header row) and shows its source; the second places it in a cell.
+    h.place_after("| Na");
+    assert!(h.shows_source("| Name"));
+    h.place_after("| Na");
+    h.keys("tab");
+    assert_eq!(h.selected(), "Role");
+    h.keys("tab");
+    assert_eq!(h.selected(), "Ada", "skips the delimiter row");
+    h.type_text("Alan");
+    assert!(
+        h.text().contains("| Alan | Lead |"),
+        "typing replaces the cell"
+    );
+    h.keys("shift-tab");
+    assert_eq!(h.selected(), "Role");
+    h.place_after("| Grace | Bui");
+    let before = h.text();
+    h.keys("tab");
+    assert_eq!(
+        h.text(),
+        before.replace("| Grace | Builds |\n", "| Grace | Builds |\n|  |  |\n"),
+        "Tab in the last cell adds a row"
+    );
+    h.type_text("Linus");
+    h.keys("tab");
+    h.type_text("Docs");
+    assert!(h.text().contains("| Linus | Docs |"), "{}", h.text());
+    assert!(h.shows_source("| Name"));
+}
+
+#[gpui::test]
+fn tab_outside_tables_still_indents(cx: &mut TestAppContext) {
+    let mut h = Harness::new("- one\n", cx);
+    h.place_after("- one");
+    h.keys("tab");
+    assert_ne!(h.text(), "- one\n", "Tab did nothing outside a table");
+}
+
+#[gpui::test]
+fn moving_between_cells_is_not_an_undo_step(cx: &mut TestAppContext) {
+    let mut h = Harness::new(TABLE, cx);
+    h.place_after("| Na");
+    h.place_after("| Na");
+    h.type_text("X");
+    h.keys("tab tab shift-tab");
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    // One undo takes back the typing: the moves left no undo steps.
+    h.keys(undo);
+    assert_eq!(h.text(), TABLE);
+}
+
+// ---- Speed and memory while editing a table ----
+
+/// The test process's memory in use (Windows: private bytes; elsewhere
+/// resident size), in MB.
+fn memory_mb() -> f64 {
+    let pid = std::process::id().to_string();
+    let out = if cfg!(windows) {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {pid}).PrivateMemorySize64"),
+            ])
+            .output()
+    } else {
+        std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid])
+            .output()
+    };
+    let n: f64 = String::from_utf8_lossy(&out.unwrap().stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0.0);
+    if cfg!(windows) { n / 1e6 } else { n / 1e3 }
+}
+
+/// Types into a table under a large banner and reports the time per key and
+/// the memory used. Run in release:
+/// `cargo test --release -p app --bin rustnotes-app table_typing_speed -- --ignored --nocapture`
+#[gpui::test]
+#[ignore]
+fn table_typing_speed(cx: &mut TestAppContext) {
+    let rows: String = (1..=40)
+        .map(|i| format!("| row {i} | value {i} | note {i} |\n"))
+        .collect();
+    let text = format!(
+        "---\nbanner: \"![[big.png]]\"\n---\n# Table\n\n| A | B | C |\n| - | - | - |\n{rows}\n{}",
+        all_blocks().split_once("# Heading\n").unwrap().1
+    );
+    let mut h = Harness::new(&text, cx);
+    // A banner larger than the GPU takes, as on the reported note.
+    image::RgbImage::from_pixel(7680, 3114, image::Rgb([40, 80, 120]))
+        .save(h._dir.path().join("big.png"))
+        .unwrap();
+    h.place_after("| row 20 | value 20");
+    let start_mb = memory_mb();
+    let mut times = Vec::new();
+    for i in 0..300 {
+        let t = std::time::Instant::now();
+        match i % 30 {
+            29 => h.keys("enter"),
+            28 => h.keys("tab"),
+            _ => h.type_text("x"),
+        }
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let end_mb = memory_mb();
+    times.sort_by(f64::total_cmp);
+    let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+    eprintln!(
+        "per key: median {:.2} ms, p95 {:.2} ms, max {:.2} ms; memory {start_mb:.0} -> {end_mb:.0} MB",
+        p(0.5),
+        p(0.95),
+        p(1.0)
+    );
+    assert!(p(0.95) < 50.0, "keys are slow: p95 {:.1} ms", p(0.95));
+    assert!(
+        end_mb - start_mb < 200.0,
+        "memory grew {:.0} MB",
+        end_mb - start_mb
+    );
+}

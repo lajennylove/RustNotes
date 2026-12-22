@@ -158,6 +158,15 @@ impl Document {
         }
     }
 
+    /// Takes the disk side of `saved`, a copy of this document that was
+    /// saved elsewhere (a background thread), keeping this document's text:
+    /// edits made meanwhile stay unsaved.
+    pub fn adopt_save(&mut self, saved: &Document) {
+        self.saved = saved.saved.clone();
+        self.etag = saved.etag.clone();
+        self.state = saved.state.clone();
+    }
+
     /// Re-reads the file after a change notification and reacts to it.
     pub fn disk_changed(&mut self, vault: &Vault) -> Result<DiskReaction, OpenError> {
         let Some((disk_text, disk_etag)) = read_text(vault, &self.path)? else {
@@ -342,6 +351,27 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(v.root().join("n.md")).unwrap(),
             "theirs"
+        );
+    }
+
+    #[test]
+    fn a_save_made_on_a_copy_keeps_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".obsidian")).unwrap();
+        std::fs::write(dir.path().join("n.md"), "one").unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let mut doc = Document::open(&vault, "n.md").unwrap();
+        doc.set_text("two");
+        let mut copy = doc.clone();
+        doc.set_text("three");
+        assert_eq!(copy.save(&vault).unwrap(), SaveOutcome::Saved);
+        doc.adopt_save(&copy);
+        assert_eq!(doc.text(), "three");
+        assert!(doc.is_dirty());
+        assert_eq!(doc.save(&vault).unwrap(), SaveOutcome::Saved);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("n.md")).unwrap(),
+            "three"
         );
     }
 }

@@ -36,8 +36,7 @@ static SCALED: LazyLock<Mutex<HashMap<ScaledKey, Scaled>>> = LazyLock::new(Defau
 
 /// The image at `path` scaled to fit [`MAX_SIDE`], made in the background
 /// first (the windows are redrawn when it is ready).
-fn scaled(path: &Path, cx: &mut App) -> Scaled {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+fn scaled(path: &Path, modified: Option<SystemTime>, cx: &mut App) -> Scaled {
     let key = (path.to_path_buf(), modified);
     {
         let mut all = SCALED.lock().unwrap();
@@ -112,12 +111,20 @@ pub(super) struct BannerImage {
     abs: PathBuf,
     width: f32,
     height: f32,
+    /// The file's time, which keys its scaled-down copy.
+    modified: Option<SystemTime>,
 }
 
-/// Banners by note path, with the front matter and vault generation they
-/// were found for.
-pub(super) type BannerCache =
-    std::cell::RefCell<std::collections::HashMap<String, ((String, u64), Option<BannerImage>)>>;
+/// A note's banner as last found: the front matter and vault generation it
+/// was looked up for, and the image (the previous one while a lookup runs).
+#[derive(Default)]
+pub(super) struct BannerEntry {
+    key: (String, u64),
+    image: Option<BannerImage>,
+}
+
+/// Banners by note path.
+pub(super) type BannerCache = std::cell::RefCell<HashMap<String, BannerEntry>>;
 
 /// How far a note's banner is folded (0 to [`HEIGHT`]) and the width it was
 /// last drawn at.
@@ -129,32 +136,57 @@ pub(super) struct Fold {
 
 impl Shell {
     /// The banner of note `path` (text `text`), if its image is in the vault.
-    fn banner_image(&self, path: &str, text: &str) -> Option<BannerImage> {
+    /// The file is measured on the background executor (on a network share
+    /// that takes a tenth of a second or more), never while drawing: until
+    /// then the previous banner, if any, stays.
+    fn banner_image(&self, path: &str, text: &str, cx: &mut Context<Self>) -> Option<BannerImage> {
         let raw = ofm::frontmatter(text).map(|f| f.raw).unwrap_or_default();
         let key = (raw, self.live.generation());
-        if let Some((k, b)) = self.banner_cache.borrow().get(path)
-            && *k == key
-        {
-            return b.clone();
+        let mut cache = self.banner_cache.borrow_mut();
+        let entry = cache.entry(path.to_string()).or_default();
+        if entry.key == key {
+            return entry.image.clone();
         }
-        let found = banner::from_frontmatter(&key.0).and_then(|banner| {
+        entry.key = key.clone();
+        let target = banner::from_frontmatter(&key.0).and_then(|banner| {
             let table = self.link_table();
             let file = app_core::links::resolve_target(&table, &banner.target, path)?;
-            let abs = self.vault.resolve(&file).ok()?;
+            Some((banner, self.vault.resolve(&file).ok()?))
+        });
+        let Some((banner, abs)) = target else {
+            entry.image = None;
+            return None;
+        };
+        let task = cx.background_spawn(async move {
             let size = imagesize::size(&abs)
                 .ok()
                 .filter(|s| s.width > 0 && s.height > 0)?;
+            let modified = std::fs::metadata(&abs).and_then(|m| m.modified()).ok();
             Some(BannerImage {
                 banner,
                 abs,
                 width: size.width as f32,
                 height: size.height as f32,
+                modified,
             })
         });
-        self.banner_cache
-            .borrow_mut()
-            .insert(path.to_string(), (key, found.clone()));
-        found
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let mut cache = s.banner_cache.borrow_mut();
+                if let Some(entry) = cache.get_mut(&path)
+                    && entry.key == key
+                    && entry.image != found
+                {
+                    entry.image = found;
+                    drop(cache);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        entry.image.clone()
     }
 
     /// The banner element of note `path` (text `text`), drawn above its view;
@@ -165,11 +197,11 @@ impl Shell {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let image = self.banner_image(path, text)?;
+        let image = self.banner_image(path, text, cx)?;
         let fold = self.banner_folds.get(path).copied().unwrap_or_default();
         let shown = (HEIGHT - fold.folded).max(0.0);
         let source: Option<ImageSource> = if image.width.max(image.height) > MAX_SIDE as f32 {
-            match scaled(&image.abs, cx) {
+            match scaled(&image.abs, image.modified, cx) {
                 Scaled::Ready(small) => Some(small.into()),
                 Scaled::Pending | Scaled::Failed => None,
             }
