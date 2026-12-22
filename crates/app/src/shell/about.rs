@@ -18,6 +18,7 @@ const DEFAULT_REPO: &str = "lajennylove/RustNotes";
 const DEVELOPER: &str = "Jennifer Martinez";
 const DEVELOPER_HANDLE: &str = "LaJennyLove";
 const DEVELOPER_EMAIL: &str = "me@lajennylove.com";
+const DEVELOPER_X: &str = "https://x.com/La_JennyLove";
 const SITE: &str = "https://lajennylove.github.io/RustNotes/";
 
 fn logo() -> Arc<gpui::Image> {
@@ -211,9 +212,20 @@ impl Shell {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Made with Love and Rust from")
+                    .child(link("about-x", DEVELOPER_HANDLE, DEVELOPER_X.to_string()))
+                    .child("and Claude"),
+            )
+            .child(
+                div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Made with Rust and GPUI. Not affiliated with or endorsed by Obsidian."),
+                    .child("Not affiliated with or endorsed by Obsidian."),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element()

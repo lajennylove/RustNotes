@@ -284,3 +284,5 @@ secrets are set; the workflow file lists them.
 ## License
 
 [MIT](LICENSE). Third-party notices are in each crate's `NOTICE.md`.
+
+<p align="center">Made with Love and Rust from <a href="https://x.com/La_JennyLove">LaJennyLove</a> and Claude</p>
