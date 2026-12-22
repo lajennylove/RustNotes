@@ -3,16 +3,88 @@
 //! editor. It scrolls away first: wheel turns over a note with a banner
 //! fold it before the text moves, and unfold it again once the text is back
 //! at the top, so banner and text move together as they do in Obsidian.
+//! Images larger than [`MAX_SIDE`] are scaled down on the background
+//! executor first: the GPU refuses textures that large and draws nothing.
 
 use super::Shell;
 use app_core::banner::{self, Banner, HEIGHT};
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement, Pixels, ScrollEvent, Styled, StyledImage as _, canvas, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase, Entity, Image, ImageFormat,
+    ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Pixels,
+    ScrollEvent, Styled, StyledImage as _, canvas, div, px,
 };
 use gpui_component::input::EditorState;
 use gpui_component::text::TextViewState;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
+
+/// The longest side drawn as is; larger images are scaled to fit it.
+const MAX_SIDE: u32 = 4096;
+
+/// A large image scaled down for drawing.
+#[derive(Clone)]
+enum Scaled {
+    Pending,
+    Ready(Arc<Image>),
+    Failed,
+}
+
+type ScaledKey = (PathBuf, Option<SystemTime>);
+static SCALED: LazyLock<Mutex<HashMap<ScaledKey, Scaled>>> = LazyLock::new(Default::default);
+
+/// The image at `path` scaled to fit [`MAX_SIDE`], made in the background
+/// first (the windows are redrawn when it is ready).
+fn scaled(path: &Path, cx: &mut App) -> Scaled {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let key = (path.to_path_buf(), modified);
+    {
+        let mut all = SCALED.lock().unwrap();
+        if let Some(s) = all.get(&key) {
+            return s.clone();
+        }
+        if all.len() > 20 {
+            all.retain(|_, s| matches!(s, Scaled::Pending));
+        }
+        all.insert(key.clone(), Scaled::Pending);
+    }
+    let file = path.to_path_buf();
+    let task = cx.background_spawn(async move { scale_down(&file) });
+    cx.spawn(async move |cx| {
+        let done = match task.await {
+            Some((format, bytes)) => Scaled::Ready(Arc::new(Image::from_bytes(format, bytes))),
+            None => Scaled::Failed,
+        };
+        SCALED.lock().unwrap().insert(key, done);
+        cx.update(|cx| cx.refresh_windows());
+    })
+    .detach();
+    Scaled::Pending
+}
+
+/// The image file at `path` scaled to fit [`MAX_SIDE`] and encoded again:
+/// JPEG, or PNG when it has transparency.
+fn scale_down(path: &Path) -> Option<(ImageFormat, Vec<u8>)> {
+    let picture = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let small = picture.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+    let mut out = std::io::Cursor::new(Vec::new());
+    if small.color().has_alpha() {
+        small.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some((ImageFormat::Png, out.into_inner()))
+    } else {
+        small
+            .to_rgb8()
+            .write_to(&mut out, image::ImageFormat::Jpeg)
+            .ok()?;
+        Some((ImageFormat::Jpeg, out.into_inner()))
+    }
+}
 
 /// What the banner scrolls with.
 #[derive(Clone)]
@@ -96,10 +168,18 @@ impl Shell {
         let image = self.banner_image(path, text)?;
         let fold = self.banner_folds.get(path).copied().unwrap_or_default();
         let shown = (HEIGHT - fold.folded).max(0.0);
-        let picture = (fold.width > 0.0).then(|| {
+        let source: Option<ImageSource> = if image.width.max(image.height) > MAX_SIDE as f32 {
+            match scaled(&image.abs, cx) {
+                Scaled::Ready(small) => Some(small.into()),
+                Scaled::Pending | Scaled::Failed => None,
+            }
+        } else {
+            Some(image.abs.clone().into())
+        };
+        let picture = source.filter(|_| fold.width > 0.0).map(|source| {
             let (left, top, w, h) =
                 banner::cover(&image.banner, image.width, image.height, fold.width);
-            gpui::img(image.abs.clone())
+            gpui::img(source)
                 .absolute()
                 .left(px(left))
                 .top(px(top - fold.folded))

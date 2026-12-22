@@ -27,6 +27,8 @@ gpui-component = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 gpui-base = "=1.0.0"
 # Image sizes from file headers (Live Preview reserves their rows).
 imagesize = "0.15"
+# Scaling down banner images too large for the GPU (gpui already uses it).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 # Audio embeds: MP3 (minimp3), WAV (hound), FLAC (claxon), OGG Vorbis (lewton);
 # no symphonia (MPL-2.0).
 rodio = { version = "0.23", default-features = false, features = ["playback", "minimp3", "hound", "claxon", "lewton"] }

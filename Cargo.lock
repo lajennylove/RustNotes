@@ -258,6 +258,7 @@ dependencies = [
  "gpui-component",
  "gpui_platform",
  "graph",
+ "image",
  "imagesize 0.15.0",
  "import",
  "jiff 0.2.46",
