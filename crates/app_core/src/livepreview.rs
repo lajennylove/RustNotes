@@ -867,6 +867,161 @@ fn tables(text: &str, skip: &[Range<usize>]) -> Vec<Placed> {
     out
 }
 
+/// What Enter does with the cursor at `cursor` (no selection) on a table's
+/// line, so the table keeps showing its source while it is edited: a new
+/// empty row below the cursor's row (below the delimiter row from the
+/// header), with the cursor in its first cell; on an empty last row, the
+/// row is cleared instead, which ends the table. `None` outside tables.
+pub fn table_enter(text: &str, cursor: usize) -> Option<crate::format::Edit> {
+    let skip = skipped_blocks(text);
+    let table = tables(text, &skip)
+        .into_iter()
+        .find(|p| p.block.start <= cursor && cursor <= p.block.end)?;
+    let Object::Table { align, .. } = &table.object else {
+        return None;
+    };
+    let rows: Vec<(usize, &str)> = lines(&text[table.block.clone()])
+        .map(|(s, l)| (table.block.start + s, l))
+        .collect();
+    let at = rows
+        .iter()
+        .rposition(|&(s, _)| s <= cursor)
+        .filter(|&i| cursor <= rows[i].0 + rows[i].1.len())?;
+    let last = at + 1 == rows.len();
+    let (start, line) = rows[at];
+    if at >= 2 && last && cells(line).iter().all(|c| c.is_empty()) {
+        return Some(crate::format::Edit {
+            range: start..start + line.len(),
+            text: String::new(),
+            select: start..start,
+        });
+    }
+    // From the header, the new row goes below the delimiter row.
+    let (start, line) = rows[at.max(1)];
+    let end = start + line.len();
+    let eol = if text[end..].starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let row = format!("{eol}|{}", "  |".repeat(align.len().max(1)));
+    let first = end + eol.len() + 2;
+    Some(crate::format::Edit {
+        range: end..end,
+        text: row,
+        select: first..first,
+    })
+}
+
+/// What Enter does at `cursor` (no selection) on a list item, task or
+/// quote line, as in Obsidian: the text after the cursor goes to a new
+/// item with the same marker (`- `, `- [ ] ` unticked, `2. ` after `1. `,
+/// `> ` in quotes and callouts), the cursor after it; on an item with no
+/// text, the marker is removed, which ends the list. `None` elsewhere
+/// (and in code, front matter and comments).
+pub fn list_enter(text: &str, cursor: usize) -> Option<crate::format::Edit> {
+    let skip = skipped_blocks(text);
+    if skip.iter().any(|s| s.start <= cursor && cursor < s.end) {
+        return None;
+    }
+    let start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[cursor..].find('\n').map_or(text.len(), |i| cursor + i);
+    let end = if text[..end].ends_with('\r') {
+        end - 1
+    } else {
+        end
+    };
+    let line = &text[start..end];
+    let (marker, next) = item_marker(line)?;
+    if cursor < start + marker {
+        return None;
+    }
+    if line[marker..].trim().is_empty() {
+        // An empty item: drop its marker (a nested one moves out a level).
+        let indent = line.len() - line.trim_start().len();
+        let keep = if indent > 0 && !line.trim_start().starts_with('>') {
+            let tab = if line.starts_with('\t') {
+                1
+            } else {
+                indent.min(4)
+            };
+            let ws = &line[..indent - tab];
+            format!("{ws}{}", next.trim_start())
+        } else {
+            String::new()
+        };
+        return Some(crate::format::Edit {
+            range: start..end,
+            select: start + keep.len()..start + keep.len(),
+            text: keep,
+        });
+    }
+    let eol = if text[end..].starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let insert = format!("{eol}{next}");
+    let at = cursor + insert.len();
+    Some(crate::format::Edit {
+        range: cursor..cursor,
+        text: insert,
+        select: at..at,
+    })
+}
+
+/// A list, task or quote line's marker: its length in bytes (indent
+/// included) and the marker the next item starts with.
+fn item_marker(line: &str) -> Option<(usize, String)> {
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let rest = &line[indent.len()..];
+    if rest.starts_with('>') {
+        let quotes = rest.len() - rest.trim_start_matches(['>', ' ']).len();
+        let prefix = &rest[..quotes];
+        let marker = if prefix.ends_with(' ') {
+            prefix.to_string()
+        } else {
+            format!("{prefix} ")
+        };
+        let marker = marker.replace(">>", "> >");
+        // Inside the quote, a list continues as a list.
+        if let Some((m, next)) = item_marker(&rest[quotes..]) {
+            return Some((indent.len() + quotes + m, format!("{indent}{marker}{next}")));
+        }
+        return Some((indent.len() + quotes, format!("{indent}{marker}")));
+    }
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(after) = rest.strip_prefix(bullet) {
+            for task in ["[ ] ", "[x] ", "[X] ", "[/] ", "[-] "] {
+                if after.starts_with(task) {
+                    return Some((
+                        indent.len() + 2 + task.len(),
+                        format!("{indent}{bullet}[ ] "),
+                    ));
+                }
+            }
+            return Some((indent.len() + 2, format!("{indent}{bullet}")));
+        }
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digits) {
+        let n: u64 = rest[..digits].parse().ok()?;
+        let close = rest[digits..].chars().next()?;
+        if matches!(close, '.' | ')') && rest[digits + 1..].starts_with(' ') {
+            let mut len = digits + 2;
+            let mut next = format!("{indent}{}{close} ", n + 1);
+            for task in ["[ ] ", "[x] ", "[X] "] {
+                if rest[len..].starts_with(task) {
+                    len += task.len();
+                    next.push_str("[ ] ");
+                }
+            }
+            return Some((indent.len() + len, next));
+        }
+    }
+    None
+}
+
 /// `$...$` and `$$...$$` within one line. Like Obsidian, single-dollar math
 /// has no space just inside its dollars and no digit right after, so
 /// "costs $5 and $10" stays text; `\$` is a dollar sign.
@@ -1187,5 +1342,79 @@ mod tests {
         assert_eq!(&t[touched_lines(t, 4..4)], "cd");
         assert_eq!(&t[touched_lines(t, 1..7)], "ab\ncd\nef");
         assert_eq!(touched_lines(t, 3..3), 3..5);
+    }
+
+    #[test]
+    fn enter_in_a_table_adds_a_row() {
+        let text = "| a | b |\n| - | - |\n| 1 | 2 |\n\nafter\n";
+        let apply = |e: crate::format::Edit| {
+            let mut t = text.to_string();
+            t.replace_range(e.range.clone(), &e.text);
+            (t, e.select.start)
+        };
+        // At the end of the last row: a new empty row, cursor in its first cell.
+        let end = text.find("2 |").unwrap() + 3;
+        let (t, at) = apply(table_enter(text, end).unwrap());
+        assert_eq!(t, "| a | b |\n| - | - |\n| 1 | 2 |\n|  |  |\n\nafter\n");
+        assert_eq!(&t[at - 2..at + 1], "|  ");
+        // In the middle of a row: the row stays whole, the new one goes below.
+        let (t, _) = apply(table_enter(text, text.find("1 |").unwrap()).unwrap());
+        assert!(t.contains("| 1 | 2 |\n|  |  |\n"));
+        // From the header: below the delimiter row.
+        let (t, _) = apply(table_enter(text, 2).unwrap());
+        assert!(t.starts_with("| a | b |\n| - | - |\n|  |  |\n| 1 | 2 |"));
+        // Outside tables nothing changes.
+        assert!(table_enter(text, text.find("after").unwrap()).is_none());
+        // An empty last row ends the table.
+        let empty = "| a | b |\n| - | - |\n|  |  |\n";
+        let e = table_enter(empty, empty.len() - 2).unwrap();
+        let mut t = empty.to_string();
+        t.replace_range(e.range.clone(), &e.text);
+        assert_eq!(t, "| a | b |\n| - | - |\n\n");
+        // Windows line endings are kept.
+        let crlf = "| a |\r\n| - |\r\n| 1 |\r\n";
+        let e = table_enter(crlf, crlf.find("1 |").unwrap() + 3).unwrap();
+        assert_eq!(e.text, "\r\n|  |");
+    }
+
+    #[test]
+    fn enter_continues_lists() {
+        let run = |text: &str, cursor: usize| {
+            let e = list_enter(text, cursor)?;
+            let mut t = text.to_string();
+            t.replace_range(e.range.clone(), &e.text);
+            Some((t, e.select.start))
+        };
+        let end = |t: &str| t.trim_end_matches('\n').len();
+        for (line, next) in [
+            ("- a", "- "),
+            ("* a", "* "),
+            ("- [ ] a", "- [ ] "),
+            ("- [x] a", "- [ ] "),
+            ("1. a", "2. "),
+            ("9) a", "10) "),
+            ("  - a", "  - "),
+            ("> a", "> "),
+            ("> [!note] Title", "> "),
+            ("> - a", "> - "),
+            ("> > a", "> > "),
+        ] {
+            let text = format!("{line}\n");
+            let (t, at) = run(&text, end(&text)).unwrap();
+            assert_eq!(t, format!("{line}\n{next}\n"), "{line}");
+            assert_eq!(at, t.trim_end_matches('\n').len(), "{line}");
+        }
+        // The text after the cursor moves to the new item.
+        assert_eq!(run("- ab\n", 3).unwrap().0, "- a\n- b\n");
+        // An empty item ends the list; a nested one moves out a level.
+        assert_eq!(run("- a\n- \n", 6).unwrap().0, "- a\n\n");
+        assert_eq!(run("- a\n  - \n", 8).unwrap().0, "- a\n- \n");
+        assert_eq!(run("> \n", 2).unwrap().0, "\n");
+        // Not in code, not in the marker, not on plain lines.
+        assert!(run("```\n- a\n```\n", 7).is_none());
+        assert!(run("- a\n", 1).is_none());
+        assert!(run("plain\n", 5).is_none());
+        // Windows line endings.
+        assert_eq!(run("- a\r\n", 3).unwrap().0, "- a\r\n- \r\n");
     }
 }

@@ -65,6 +65,9 @@ embed-resource = "3"
 workspace = true
 
 [dev-dependencies]
+# Editor end-to-end tests (`shell/e2e.rs`): a headless window, real keystrokes.
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui-component = { version = "=1.0.0", features = ["test-support"] }
 tempfile.workspace = true
 # Checks that the app's own SVG icons parse (already in the tree through gpui).
 usvg = "0.47"

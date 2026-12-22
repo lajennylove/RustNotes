@@ -6,19 +6,19 @@
 use super::Shell;
 use app_core::format::{self, Block, Edit, Inline};
 use gpui::{
-    AnyElement, Context, EntityInputHandler as _, InteractiveElement as _, IntoElement,
+    AnyElement, Context, Entity, EntityInputHandler as _, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::{Redo, Undo};
+use gpui_component::input::{EditorState, Redo, Undo};
 use gpui_component::tooltip::Tooltip;
 
 /// One toolbar entry: label, tooltip text (shown as the hover title) and the
 /// command it runs. `None` draws a separator.
 type Button = Option<(&'static str, &'static str, &'static str)>;
 
-const BUTTONS: &[Button] = &[
+pub(super) const BUTTONS: &[Button] = &[
     Some(("💾", "Save", "editor:save-file")),
     None,
     Some(("↶", "Undo", "editor:undo")),
@@ -150,6 +150,42 @@ impl Shell {
             }),
         }
         true
+    }
+
+    /// Enter in `editor`: a new table row (Live Preview,
+    /// `app_core::livepreview::table_enter`) or the next list item, task or
+    /// quote line (`list_enter`), as one undo step. False when neither
+    /// applies or text is selected: the editor then inserts a line break.
+    pub(super) fn smart_enter(
+        &mut self,
+        editor: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tables = !self.source_mode;
+        editor.update(cx, |state, cx| {
+            let sel = state.selected_range();
+            if !sel.is_empty() {
+                return false;
+            }
+            let text = state.value().to_string();
+            let edit = tables
+                .then(|| app_core::livepreview::table_enter(&text, sel.start))
+                .flatten()
+                .or_else(|| app_core::livepreview::list_enter(&text, sel.start));
+            let Some(edit) = edit else {
+                return false;
+            };
+            let utf16 = |i: usize| text[..i].encode_utf16().count();
+            state.replace_text_in_range(
+                Some(utf16(edit.range.start)..utf16(edit.range.end)),
+                &edit.text,
+                window,
+                cx,
+            );
+            state.set_selected_range(edit.select, cx);
+            true
+        })
     }
 
     /// The toolbar for pane `index`, shown while a note is being edited.

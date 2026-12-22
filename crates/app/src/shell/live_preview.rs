@@ -80,6 +80,35 @@ pub(super) struct Live {
     _bands: Option<LineDecorationCollection>,
 }
 
+#[cfg(test)]
+impl Live {
+    /// The objects (tables, formulas, diagrams…) as last applied: each
+    /// block with whether it shows its source. `None` before the first
+    /// update.
+    pub(super) fn objects_shown(&self) -> Option<Vec<(Range<usize>, bool)>> {
+        let (_, shown, ..) = self.applied.as_ref()?;
+        let n = self.conceals.len();
+        Some(
+            self.objects
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.block.clone(), shown.contains(&(i + n))))
+                .collect(),
+        )
+    }
+
+    /// The element ranges whose markup shows as source.
+    pub(super) fn conceals_shown(&self) -> Option<Vec<Range<usize>>> {
+        let (_, shown, ..) = self.applied.as_ref()?;
+        Some(
+            shown
+                .iter()
+                .filter_map(|&i| self.conceals.get(i).map(|(_, _, e)| e.clone()))
+                .collect(),
+        )
+    }
+}
+
 struct Bands(Rc<RefCell<Vec<(usize, &'static str)>>>);
 
 impl LineDecorationProvider for Bands {

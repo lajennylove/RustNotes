@@ -10,6 +10,8 @@ mod calendar;
 mod canvas;
 mod csvview;
 mod drag;
+#[cfg(test)]
+mod e2e;
 mod extensions;
 mod files;
 mod graphview;
@@ -1600,6 +1602,20 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .children(toolbar)
+                    // Enter in a table adds a row (Live Preview) and on a
+                    // list item starts the next one, before the editor
+                    // would only split the line.
+                    .capture_action(cx.listener({
+                        let editor = open.editor.clone();
+                        move |this, action: &gpui_base::input::Enter, window, cx| {
+                            if !action.secondary
+                                && !action.shift
+                                && this.smart_enter(&editor, window, cx)
+                            {
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
                     .child(div().flex_1().min_h_0().child({
                         let banner = self.render_banner(path, open.doc.text(), cx);
                         let shell = cx.entity().downgrade();
