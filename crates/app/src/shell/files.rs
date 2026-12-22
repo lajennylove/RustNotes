@@ -574,11 +574,6 @@ impl Shell {
                     .filter_map(|i| this.rows.get(i).map(|r| (i, r.clone())))
                     .map(|(i, row)| {
                         let selected = active.as_deref() == Some(row.path.as_str());
-                        let arrow = match (row.is_dir, row.expanded) {
-                            (true, true) => "▾",
-                            (true, false) => "▸",
-                            _ => "",
-                        };
                         let kind = FileKind::of(&row.path, row.is_dir, row.expanded);
                         let path = row.path.clone();
                         let menu_path = row.path.clone();
@@ -610,14 +605,6 @@ impl Shell {
                                 d.text_color(theme.muted_foreground)
                             })
                             .hover(|d| d.bg(theme.secondary_hover))
-                            .child(
-                                div()
-                                    .w(px(10.))
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(arrow),
-                            )
                             .child(
                                 gpui::svg()
                                     .path(crate::icons::file_icon(kind))
