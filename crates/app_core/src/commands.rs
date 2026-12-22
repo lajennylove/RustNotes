@@ -66,12 +66,72 @@ pub const COMMANDS: &[Command] = &[
     Command {
         id: "workspace:next-tab",
         name: "Go to next tab",
-        default_keys: &[(&["Ctrl"], "Tab")],
+        default_keys: &[(&["Ctrl"], "Tab"), (&["Ctrl"], "PageDown")],
     },
     Command {
         id: "workspace:previous-tab",
         name: "Go to previous tab",
-        default_keys: &[(&["Ctrl", "Shift"], "Tab")],
+        default_keys: &[(&["Ctrl", "Shift"], "Tab"), (&["Ctrl"], "PageUp")],
+    },
+    Command {
+        id: "workspace:undo-close-pane",
+        name: "Undo close tab",
+        default_keys: &[(&["Mod", "Shift"], "T")],
+    },
+    Command {
+        id: "workspace:goto-tab-1",
+        name: "Go to tab #1",
+        default_keys: &[(&["Mod"], "1")],
+    },
+    Command {
+        id: "workspace:goto-tab-2",
+        name: "Go to tab #2",
+        default_keys: &[(&["Mod"], "2")],
+    },
+    Command {
+        id: "workspace:goto-tab-3",
+        name: "Go to tab #3",
+        default_keys: &[(&["Mod"], "3")],
+    },
+    Command {
+        id: "workspace:goto-tab-4",
+        name: "Go to tab #4",
+        default_keys: &[(&["Mod"], "4")],
+    },
+    Command {
+        id: "workspace:goto-tab-5",
+        name: "Go to tab #5",
+        default_keys: &[(&["Mod"], "5")],
+    },
+    Command {
+        id: "workspace:goto-tab-6",
+        name: "Go to tab #6",
+        default_keys: &[(&["Mod"], "6")],
+    },
+    Command {
+        id: "workspace:goto-tab-7",
+        name: "Go to tab #7",
+        default_keys: &[(&["Mod"], "7")],
+    },
+    Command {
+        id: "workspace:goto-tab-8",
+        name: "Go to tab #8",
+        default_keys: &[(&["Mod"], "8")],
+    },
+    Command {
+        id: "workspace:goto-last-tab",
+        name: "Go to last tab",
+        default_keys: &[(&["Mod"], "9")],
+    },
+    Command {
+        id: "workspace:close-window",
+        name: "Close window",
+        default_keys: &[(&["Mod", "Shift"], "W")],
+    },
+    Command {
+        id: "rustnotes:quit",
+        name: "Quit RustNotes",
+        default_keys: &[(&["Mod"], "Q")],
     },
     Command {
         id: "markdown:add-metadata-property",

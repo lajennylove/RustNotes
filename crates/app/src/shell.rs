@@ -901,6 +901,37 @@ impl Shell {
                 self.workspace.previous_tab();
                 self.focus_active_editor(window, cx);
             }
+            "workspace:undo-close-pane" => {
+                if self.workspace.reopen_closed_tab() {
+                    self.focus_active_editor(window, cx);
+                } else {
+                    self.status = Some("No closed tab to reopen.".into());
+                }
+            }
+            "workspace:goto-last-tab" => {
+                self.workspace.goto_last_tab();
+                self.focus_active_editor(window, cx);
+            }
+            id if id.starts_with("workspace:goto-tab-") => {
+                if let Some(n) = id["workspace:goto-tab-".len()..]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                {
+                    self.workspace.goto_tab(n - 1);
+                    self.focus_active_editor(window, cx);
+                }
+            }
+            "workspace:close-window" => {
+                // `remove_window` skips `on_window_should_close`: save first.
+                self.save_everything();
+                window.remove_window();
+                return;
+            }
+            "rustnotes:quit" => {
+                crate::appmenu::quit(cx);
+                return;
+            }
             "workspace:toggle-pin" => self.workspace.toggle_pin(),
             "editor:toggle-source" => self.toggle_source_mode(cx),
             "workspace:toggle-stacked-tabs" => {

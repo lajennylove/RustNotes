@@ -5,6 +5,7 @@
 //! workspace, commands, hotkeys) and the core crates. Editing uses
 //! gpui-component's code editor (Apache-2.0) with Markdown highlighting.
 
+mod appmenu;
 mod manager;
 mod shell;
 mod windows;
@@ -26,6 +27,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         shell::theme::init(cx);
+        appmenu::init(cx);
         windows::init(cx);
         let target = arg.or_else(|| windows::known().last_vault().filter(|p| p.is_dir()));
         match target {

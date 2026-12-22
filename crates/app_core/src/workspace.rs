@@ -69,7 +69,13 @@ impl Pane {
 pub struct Workspace {
     pub panes: Vec<Pane>,
     pub active_pane: usize,
+    /// Recently closed tabs that showed something, last closed at the end
+    /// (at most [`MAX_CLOSED`]); not saved in the session.
+    closed: Vec<Tab>,
 }
+
+/// How many closed tabs [`Workspace::reopen_closed_tab`] can bring back.
+pub const MAX_CLOSED: usize = 20;
 
 impl Default for Workspace {
     fn default() -> Self {
@@ -80,6 +86,7 @@ impl Default for Workspace {
                 stacked: false,
             }],
             active_pane: 0,
+            closed: Vec::new(),
         }
     }
 }
@@ -182,7 +189,14 @@ impl Workspace {
         if tab >= pane.tabs.len() {
             return;
         }
-        pane.tabs.remove(tab);
+        let removed = pane.tabs.remove(tab);
+        if removed.path.is_some() || removed.graph {
+            self.closed.push(removed);
+            if self.closed.len() > MAX_CLOSED {
+                self.closed.remove(0);
+            }
+        }
+        let pane = &mut self.panes[pane_index];
         if tab < pane.active || pane.active >= pane.tabs.len() {
             pane.active = pane.active.saturating_sub(1);
         }
@@ -300,7 +314,11 @@ impl Workspace {
             return Workspace::default();
         }
         active_pane = active_pane.min(panes.len() - 1);
-        Workspace { panes, active_pane }
+        Workspace {
+            panes,
+            active_pane,
+            closed: Vec::new(),
+        }
     }
 
     pub fn select_tab(&mut self, pane: usize, tab: usize) {
@@ -310,6 +328,42 @@ impl Workspace {
             p.active = tab;
             self.active_pane = pane;
         }
+    }
+
+    /// Reopens the tab closed last (with its history) after the active tab
+    /// of the active pane, replacing that tab if it is an empty new tab.
+    /// False when there is none to reopen.
+    pub fn reopen_closed_tab(&mut self) -> bool {
+        let Some(tab) = self.closed.pop() else {
+            return false;
+        };
+        let pane = self.pane_mut();
+        match pane.tabs.get(pane.active) {
+            Some(t) if t.path.is_none() && !t.graph => pane.tabs[pane.active] = tab,
+            Some(_) => {
+                pane.active += 1;
+                pane.tabs.insert(pane.active, tab);
+            }
+            None => {
+                pane.tabs.push(tab);
+                pane.active = pane.tabs.len() - 1;
+            }
+        }
+        true
+    }
+
+    /// Activates tab `index` (0-based) of the active pane, if it exists.
+    pub fn goto_tab(&mut self, index: usize) {
+        let pane = self.pane_mut();
+        if index < pane.tabs.len() {
+            pane.active = index;
+        }
+    }
+
+    /// Activates the last tab of the active pane.
+    pub fn goto_last_tab(&mut self) {
+        let pane = self.pane_mut();
+        pane.active = pane.tabs.len().saturating_sub(1);
     }
 
     pub fn next_tab(&mut self) {
@@ -401,7 +455,8 @@ impl Workspace {
 
     /// A note was renamed or moved: every tab and history entry follows.
     pub fn rename(&mut self, old: &str, new: &str) {
-        for tab in self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut()) {
+        let open = self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut());
+        for tab in open.chain(self.closed.iter_mut()) {
             for p in tab
                 .path
                 .iter_mut()
@@ -425,6 +480,14 @@ impl Workspace {
                 tab.path = tab.back.pop();
             }
         }
+        for tab in &mut self.closed {
+            tab.back.retain(|p| p != path);
+            tab.forward.retain(|p| p != path);
+            if tab.path.as_deref() == Some(path) {
+                tab.path = tab.back.pop();
+            }
+        }
+        self.closed.retain(|t| t.path.is_some() || t.graph);
     }
 
     /// Every note shown in some tab (each once).
@@ -446,6 +509,46 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reopen_closed_tabs_and_goto() {
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.open_in_new_tab("b.md");
+        w.open_in_new_tab("c.md");
+        w.goto_tab(0);
+        assert_eq!(w.active_path(), Some("a.md"));
+        w.goto_tab(7);
+        assert_eq!(w.active_path(), Some("a.md"));
+        w.goto_last_tab();
+        assert_eq!(w.active_path(), Some("c.md"));
+        w.close_active_tab();
+        w.goto_tab(0);
+        w.close_active_tab();
+        assert_eq!(w.pane().tabs.len(), 1);
+        // The last closed comes back first, after the active tab.
+        assert!(w.reopen_closed_tab());
+        assert_eq!(w.active_path(), Some("a.md"));
+        assert_eq!(w.pane().active, 1);
+        w.rename("c.md", "d.md");
+        assert!(w.reopen_closed_tab());
+        assert_eq!(w.active_path(), Some("d.md"));
+        assert!(!w.reopen_closed_tab());
+        // Deleted notes are not reopened; empty tabs are never kept.
+        w.close_active_tab();
+        w.remove("d.md");
+        w.new_tab();
+        w.close_active_tab();
+        assert!(!w.reopen_closed_tab());
+        // An empty new tab is replaced, not kept beside it.
+        let mut w = Workspace::default();
+        w.open("a.md");
+        w.close_active_tab();
+        assert!(w.reopen_closed_tab());
+        assert_eq!(w.pane().tabs.len(), 1);
+        assert_eq!(w.active_path(), Some("a.md"));
+    }
+
     use super::*;
 
     #[test]
