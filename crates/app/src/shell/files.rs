@@ -492,6 +492,20 @@ impl Shell {
                     Pick::Ask(Overlay::RenameFolder { from: p.clone() }),
                 ),
                 (
+                    "Copy path from vault folder".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: false,
+                    },
+                ),
+                (
+                    "Copy full path".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: true,
+                    },
+                ),
+                (
                     "Delete folder".into(),
                     Pick::Ask(Overlay::ConfirmDeleteFolder { path: p }),
                 ),
@@ -508,6 +522,20 @@ impl Shell {
                     Pick::Ask(Overlay::MoveTo { from: p.clone() }),
                 ),
                 (
+                    "Copy path from vault folder".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: false,
+                    },
+                ),
+                (
+                    "Copy full path".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: true,
+                    },
+                ),
+                (
                     "Delete".into(),
                     Pick::Ask(Overlay::ConfirmDelete { path: p }),
                 ),
@@ -521,6 +549,20 @@ impl Shell {
                 (
                     "Move file to…".into(),
                     Pick::Ask(Overlay::MoveTo { from: p.clone() }),
+                ),
+                (
+                    "Copy path from vault folder".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: false,
+                    },
+                ),
+                (
+                    "Copy full path".into(),
+                    Pick::CopyPath {
+                        path: p.clone(),
+                        full: true,
+                    },
                 ),
                 (
                     "Delete".into(),

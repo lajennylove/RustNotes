@@ -377,6 +377,19 @@ impl Shell {
     }
 
     /// `window:zoom-in`/`-out`/`reset-zoom`: changes and saves the zoom.
+    /// `rustnotes:toggle-properties`: shows or hides properties in the
+    /// reading view, remembered app-wide.
+    pub(super) fn toggle_properties(&mut self, cx: &mut Context<Self>) {
+        self.show_properties = !self.show_properties;
+        let show = self.show_properties;
+        if let Some(file) = settings_path()
+            && let Err(e) = Settings::update(&file, |s| s.set_show_properties(show))
+        {
+            self.status = Some(format!("Could not save the setting: {e}").into());
+        }
+        cx.notify();
+    }
+
     pub(super) fn zoom_command(&mut self, id: &str, cx: &mut Context<Self>) {
         let level = match id {
             "window:zoom-in" => settings::zoom_step(zoom(), true),

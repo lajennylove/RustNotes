@@ -46,9 +46,10 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Parses settings; anything that is not a JSON object starts empty.
+    /// Parses settings; anything that is not a JSON object starts empty. A
+    /// byte-order mark (Windows editors add one) is skipped.
     pub fn parse(text: &str) -> Settings {
-        match serde_json::from_str(text) {
+        match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
             Ok(Value::Object(data)) => Settings { data },
             _ => Settings::default(),
         }
@@ -109,6 +110,19 @@ impl Settings {
         self.data.insert(
             "updates".into(),
             Value::String(if on { "check" } else { "off" }.into()),
+        );
+    }
+
+    /// Whether the reading view shows a note's properties (tags included)
+    /// above the text (`"readingProperties": "hidden"` hides them).
+    pub fn show_properties(&self) -> bool {
+        self.data.get("readingProperties").and_then(Value::as_str) != Some("hidden")
+    }
+
+    pub fn set_show_properties(&mut self, show: bool) {
+        self.data.insert(
+            "readingProperties".into(),
+            Value::String(if show { "shown" } else { "hidden" }.into()),
         );
     }
 
@@ -193,6 +207,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_shown_by_default() {
+        let mut s = Settings::parse("{}");
+        assert!(s.show_properties());
+        s.set_show_properties(false);
+        assert!(!Settings::parse(&s.to_json()).show_properties());
+        s.set_show_properties(true);
+        assert!(s.show_properties());
+        let bom = Settings::parse("\u{feff}{\"readingProperties\":\"hidden\"}");
+        assert!(!bom.show_properties());
+    }
 
     #[test]
     fn turns_plugins_off_and_on() {

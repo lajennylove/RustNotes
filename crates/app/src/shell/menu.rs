@@ -53,6 +53,7 @@ const EDIT: &[Entry] = &[
 
 const VIEW: &[Entry] = &[
     Some(("Toggle reading view", "markdown:toggle-preview")),
+    Some(("Show/hide properties", "rustnotes:toggle-properties")),
     Some(("Live Preview/Source mode", "editor:toggle-source")),
     None,
     Some(("Toggle left sidebar", "app:toggle-left-sidebar")),

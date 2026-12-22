@@ -295,7 +295,10 @@ impl Shell {
         let root: PathBuf = self.vault.root().to_path_buf();
         let weak_tip = weak.clone();
         let tip_root = root.clone();
-        let props = self.render_props(path, cx);
+        let props = self
+            .show_properties
+            .then(|| self.render_props(path, cx))
+            .flatten();
         // Images plugins put above the note (Cover image).
         let headers = self
             .docs

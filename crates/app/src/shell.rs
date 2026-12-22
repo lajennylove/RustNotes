@@ -176,6 +176,11 @@ enum Pick {
     /// A theme by name; `None` follows the system.
     Theme(Option<String>),
     OpenNewTab(String),
+    /// Copies a vault path, or the full path on disk when `full`.
+    CopyPath {
+        path: String,
+        full: bool,
+    },
     Create(String),
     Command(&'static str),
     NewNoteIn(String),
@@ -281,6 +286,8 @@ pub struct Shell {
     graphs: graphview::Graphs,
     /// Editors show Source mode instead of Live Preview.
     source_mode: bool,
+    /// The reading view shows properties (app-wide `readingProperties`).
+    show_properties: bool,
     /// Scroll state of stacked panes, by pane index.
     stacks: HashMap<usize, stack::Stack>,
     shortcuts: Option<shortcuts::Shortcuts>,
@@ -501,6 +508,7 @@ impl Shell {
             right: Default::default(),
             graphs: Default::default(),
             source_mode,
+            show_properties: crate::windows::known().show_properties(),
             stacks: HashMap::new(),
             shortcuts: None,
             header_cache: Default::default(),
@@ -1056,6 +1064,7 @@ impl Shell {
             "rustnotes:open-theme-settings" => {
                 self.open_settings(shortcuts::Page::Themes, window, cx)
             }
+            "rustnotes:toggle-properties" => self.toggle_properties(cx),
             "rustnotes:about" => self.open_settings(shortcuts::Page::About, window, cx),
             "rustnotes:open-extensions" => {
                 self.open_settings(shortcuts::Page::Extensions, window, cx)
@@ -1379,6 +1388,17 @@ impl Shell {
                 self.run_plugin(&plugin, &command, window, cx)
             }
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
+            Pick::CopyPath { path, full } => {
+                let text = if full {
+                    let mut abs = self.vault.root().to_path_buf();
+                    abs.extend(path.split('/'));
+                    abs.display().to_string()
+                } else {
+                    path
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                self.status = Some(format!("Copied {text}").into());
+            }
             Pick::Create(name) => {
                 let folder = self.new_note_folder();
                 self.create_note(&folder, &name, window, cx)
@@ -1740,6 +1760,37 @@ impl Shell {
                     }),
                 )
         });
+        // In the reading view: hide or show the properties (tags included)
+        // above the text.
+        let props_toggle = pane
+            .active_tab()
+            .filter(|t| t.reading && t.path.as_deref().is_some_and(files::is_note))
+            .map(|_| {
+                let label = if self.show_properties {
+                    "Hide properties"
+                } else {
+                    "Show properties"
+                };
+                div()
+                    .id(("props-toggle", index))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .hover(|d| d.bg(theme.secondary_hover).text_color(theme.foreground))
+                    .child("🏷")
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            this.workspace.focus_pane(index);
+                            this.run_command("rustnotes:toggle-properties", window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            });
         // Source/reading switch for a note, like Obsidian's button at the
         // end of the tab header: it shows the mode a click switches to.
         let mode_toggle = pane
@@ -1800,6 +1851,7 @@ impl Shell {
                                 this.drop_tab(d, index, usize::MAX, window, cx);
                             })),
                     )
+                    .children(props_toggle)
                     .children(mode_toggle),
             )
             .child(body)

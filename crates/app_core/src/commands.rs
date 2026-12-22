@@ -139,6 +139,11 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Mod"], "-")],
     },
     Command {
+        id: "rustnotes:toggle-properties",
+        name: "Show/hide properties in reading view",
+        default_keys: &[],
+    },
+    Command {
         id: "window:reset-zoom",
         name: "Reset zoom",
         default_keys: &[(&["Mod"], "0")],
