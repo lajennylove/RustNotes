@@ -151,8 +151,117 @@ pub fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(move |(i, _)| &path[..i])
 }
 
+/// What a file-tree row shows its icon for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Folder,
+    FolderOpen,
+    Note,
+    Canvas,
+    Base,
+    Drawing,
+    Image,
+    Pdf,
+    Audio,
+    Video,
+    Code,
+    Data,
+    Archive,
+    Other,
+}
+
+impl FileKind {
+    /// A row's kind from its path (case-insensitive extension).
+    pub fn of(path: &str, is_dir: bool, expanded: bool) -> FileKind {
+        if is_dir {
+            return if expanded {
+                FileKind::FolderOpen
+            } else {
+                FileKind::Folder
+            };
+        }
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".excalidraw.md") || lower.ends_with(".excalidraw") {
+            return FileKind::Drawing;
+        }
+        let ext = lower.rsplit_once('.').map_or("", |(_, e)| e);
+        match ext {
+            "md" => FileKind::Note,
+            "canvas" => FileKind::Canvas,
+            "base" => FileKind::Base,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "ico" | "tif"
+            | "tiff" | "heic" => FileKind::Image,
+            "pdf" => FileKind::Pdf,
+            "mp3" | "wav" | "flac" | "ogg" | "m4a" | "3gp" | "aac" | "opus" => FileKind::Audio,
+            "mp4" | "webm" | "ogv" | "mov" | "mkv" | "avi" => FileKind::Video,
+            "rs" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "py" | "sh" | "ps1" | "css" | "html"
+            | "htm" | "c" | "h" | "cpp" | "hpp" | "cs" | "go" | "java" | "kt" | "rb" | "lua"
+            | "php" | "swift" | "sql" | "wat" => FileKind::Code,
+            "json" | "yaml" | "yml" | "toml" | "csv" | "tsv" | "xml" | "ini" => FileKind::Data,
+            "zip" | "7z" | "tar" | "gz" | "tgz" | "rar" | "bz2" | "xz" => FileKind::Archive,
+            _ => FileKind::Other,
+        }
+    }
+
+    /// A short lower-case name, used for icon file names.
+    pub fn name(self) -> &'static str {
+        match self {
+            FileKind::Folder => "folder",
+            FileKind::FolderOpen => "folder-open",
+            FileKind::Note => "note",
+            FileKind::Canvas => "canvas",
+            FileKind::Base => "base",
+            FileKind::Drawing => "drawing",
+            FileKind::Image => "image",
+            FileKind::Pdf => "pdf",
+            FileKind::Audio => "audio",
+            FileKind::Video => "video",
+            FileKind::Code => "code",
+            FileKind::Data => "data",
+            FileKind::Archive => "archive",
+            FileKind::Other => "other",
+        }
+    }
+
+    pub const ALL: [FileKind; 14] = [
+        FileKind::Folder,
+        FileKind::FolderOpen,
+        FileKind::Note,
+        FileKind::Canvas,
+        FileKind::Base,
+        FileKind::Drawing,
+        FileKind::Image,
+        FileKind::Pdf,
+        FileKind::Audio,
+        FileKind::Video,
+        FileKind::Code,
+        FileKind::Data,
+        FileKind::Archive,
+        FileKind::Other,
+    ];
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_kinds() {
+        use super::FileKind as K;
+        assert_eq!(K::of("a/B.MD", false, false), K::Note);
+        assert_eq!(K::of("a/x.excalidraw.md", false, false), K::Drawing);
+        assert_eq!(K::of("Board.canvas", false, false), K::Canvas);
+        assert_eq!(K::of("Tasks.base", false, false), K::Base);
+        assert_eq!(K::of("img/Sunset.PNG", false, false), K::Image);
+        assert_eq!(K::of("x.pdf", false, false), K::Pdf);
+        assert_eq!(K::of("x.flac", false, false), K::Audio);
+        assert_eq!(K::of("x.mp4", false, false), K::Video);
+        assert_eq!(K::of("x.rs", false, false), K::Code);
+        assert_eq!(K::of("x.json", false, false), K::Data);
+        assert_eq!(K::of("x.zip", false, false), K::Archive);
+        assert_eq!(K::of("README", false, false), K::Other);
+        assert_eq!(K::of("folder.md", true, false), K::Folder);
+        assert_eq!(K::of("folder", true, true), K::FolderOpen);
+    }
+
     use super::*;
 
     fn names(rows: &[Row]) -> Vec<String> {

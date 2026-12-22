@@ -7,7 +7,7 @@
 use super::drag::{DragGhost, DraggedPath};
 use super::{Overlay, Pick, Shell};
 use app_core::document::SaveOutcome;
-use app_core::tree::{self, FileTree};
+use app_core::tree::{self, FileKind, FileTree};
 use gpui::{
     ClickEvent, Context, MouseButton, MouseDownEvent, ScrollStrategy, Window, div, prelude::*, px,
     uniform_list,
@@ -17,6 +17,24 @@ use serde_json::{Value, json};
 
 /// Vault id used for the embedded MCP server.
 pub(super) const VAULT_ID: &str = "vault";
+
+/// A file-tree icon's colour, from the active theme.
+fn file_icon_color(kind: FileKind, theme: &gpui_component::Theme) -> gpui::Hsla {
+    match kind {
+        FileKind::Folder | FileKind::FolderOpen => theme.muted_foreground,
+        FileKind::Note => theme.blue,
+        FileKind::Canvas => theme.magenta,
+        FileKind::Base => theme.cyan,
+        FileKind::Drawing => theme.yellow,
+        FileKind::Image => theme.green,
+        FileKind::Pdf => theme.red,
+        FileKind::Audio => theme.magenta_light,
+        FileKind::Video => theme.red_light,
+        FileKind::Code => theme.yellow_light,
+        FileKind::Data => theme.cyan_light,
+        FileKind::Archive | FileKind::Other => theme.muted_foreground,
+    }
+}
 
 pub(super) fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
@@ -557,10 +575,11 @@ impl Shell {
                     .map(|(i, row)| {
                         let selected = active.as_deref() == Some(row.path.as_str());
                         let arrow = match (row.is_dir, row.expanded) {
-                            (true, true) => "▾ ",
-                            (true, false) => "▸ ",
+                            (true, true) => "▾",
+                            (true, false) => "▸",
                             _ => "",
                         };
+                        let kind = FileKind::of(&row.path, row.is_dir, row.expanded);
                         let path = row.path.clone();
                         let menu_path = row.path.clone();
                         let is_dir = row.is_dir;
@@ -582,13 +601,31 @@ impl Shell {
                             .pr_2()
                             .py(px(2.))
                             .text_sm()
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .overflow_hidden()
                             .when(selected, |d| d.bg(theme.accent))
                             .when(!row.is_dir && !is_note(&row.path), |d| {
                                 d.text_color(theme.muted_foreground)
                             })
                             .hover(|d| d.bg(theme.secondary_hover))
-                            .child(format!("{arrow}{}", row.name))
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(arrow),
+                            )
+                            .child(
+                                gpui::svg()
+                                    .path(crate::icons::file_icon(kind))
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(file_icon_color(kind, theme)),
+                            )
+                            .child(div().min_w_0().truncate().child(row.name.clone()))
                             .on_drag(dragged, |d: &DraggedPath, _, _, cx| {
                                 cx.new(|_| DragGhost(d.name.clone()))
                             })
