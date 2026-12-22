@@ -570,6 +570,8 @@ impl Render for Manager {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
+            // The app draws the title bar (see `windows::window_options`).
+            .child(gpui_component::TitleBar::new().child(div().text_sm().child("Vaults")))
             .child(
                 div()
                     .flex_1()

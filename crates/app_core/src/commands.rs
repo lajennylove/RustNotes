@@ -129,6 +129,21 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[(&["Mod", "Shift"], "W")],
     },
     Command {
+        id: "window:zoom-in",
+        name: "Zoom in",
+        default_keys: &[(&["Mod"], "="), (&["Mod", "Shift"], "="), (&["Mod"], "+")],
+    },
+    Command {
+        id: "window:zoom-out",
+        name: "Zoom out",
+        default_keys: &[(&["Mod"], "-")],
+    },
+    Command {
+        id: "window:reset-zoom",
+        name: "Reset zoom",
+        default_keys: &[(&["Mod"], "0")],
+    },
+    Command {
         id: "rustnotes:quit",
         name: "Quit RustNotes",
         default_keys: &[(&["Mod"], "Q")],

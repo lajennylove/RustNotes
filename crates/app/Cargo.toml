@@ -63,3 +63,5 @@ workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Checks that the app's own SVG icons parse (already in the tree through gpui).
+usvg = "0.47"

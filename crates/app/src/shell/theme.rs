@@ -24,6 +24,42 @@ use std::time::Duration;
 /// The reading view's highlight colour, as CSS, for `app_core::reading`.
 static MARK: Mutex<String> = Mutex::new(String::new());
 
+/// The interface zoom and the applied theme's own text sizes (UI, code);
+/// the theme gets their product (see [`set_zoom`]).
+static ZOOM: Mutex<Zoom> = Mutex::new(Zoom {
+    level: 1.0,
+    base: (16.0, 13.0),
+});
+
+struct Zoom {
+    level: f32,
+    base: (f32, f32),
+}
+
+/// gpui-component's text sizes when a theme names none.
+const DEFAULT_FONT_SIZES: (f32, f32) = (16.0, 13.0);
+
+/// The current zoom level (1.0 is 100 %).
+pub(super) fn zoom() -> f32 {
+    ZOOM.lock().unwrap().level
+}
+
+/// Sets the interface zoom: the theme's text sizes times `level`. Root sets
+/// the window's rem size from the theme's, so everything sized in rems
+/// scales with it, like a browser's zoom. Not saved here.
+pub(super) fn set_zoom(level: f32, cx: &mut App) {
+    let (ui, mono) = {
+        let mut z = ZOOM.lock().unwrap();
+        z.level = settings::nearest_zoom(level);
+        (z.base.0 * z.level, z.base.1 * z.level)
+    };
+    Theme::update(cx, |t| {
+        t.font_size = gpui::px(ui);
+        t.mono_font_size = gpui::px(mono);
+    });
+    cx.refresh_windows();
+}
+
 pub(super) fn mark_css() -> String {
     MARK.lock().unwrap().clone()
 }
@@ -148,6 +184,9 @@ pub fn init(cx: &mut App) {
         }
     }
     UserThemes::reload(cx);
+    if let Some(file) = settings_path() {
+        ZOOM.lock().unwrap().level = Settings::load(&file).zoom();
+    }
     apply(saved_theme().as_deref(), cx);
 }
 
@@ -155,6 +194,16 @@ pub fn init(cx: &mut App) {
 /// that is not registered). Returns whether the named theme was found.
 pub(super) fn apply(name: Option<&str>, cx: &mut App) -> bool {
     let config = name.and_then(|n| find(n, cx));
+    // A theme may set its own text sizes; zoom applies on top of them.
+    ZOOM.lock().unwrap().base = config
+        .as_ref()
+        .map(|c| {
+            (
+                c.font_size.unwrap_or(DEFAULT_FONT_SIZES.0),
+                c.mono_font_size.unwrap_or(DEFAULT_FONT_SIZES.1),
+            )
+        })
+        .unwrap_or(DEFAULT_FONT_SIZES);
     match &config {
         Some(c) => Theme::update(cx, |t| t.apply_config(c)),
         None => {
@@ -179,7 +228,7 @@ pub(super) fn apply(name: Option<&str>, cx: &mut App) -> bool {
         byte(mark.b),
         byte(mark.a)
     );
-    cx.refresh_windows();
+    set_zoom(zoom(), cx);
     config.is_some()
 }
 
@@ -325,6 +374,25 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// `window:zoom-in`/`-out`/`reset-zoom`: changes and saves the zoom.
+    pub(super) fn zoom_command(&mut self, id: &str, cx: &mut Context<Self>) {
+        let level = match id {
+            "window:zoom-in" => settings::zoom_step(zoom(), true),
+            "window:zoom-out" => settings::zoom_step(zoom(), false),
+            _ => 1.0,
+        };
+        set_zoom(level, cx);
+        if let Some(file) = settings_path()
+            && let Err(e) = Settings::update(&file, |s| s.set_zoom(level))
+        {
+            self.status = Some(format!("Could not save the zoom: {e}").into());
+        } else {
+            self.status = Some(format!("Zoom {:.0} %", level * 100.0).into());
+        }
+        // Line heights change: redo decorations and reading views.
+        self.restyle_all(cx);
     }
 
     pub(super) fn choose_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {

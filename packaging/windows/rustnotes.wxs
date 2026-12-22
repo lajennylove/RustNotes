@@ -15,8 +15,11 @@
       Compressed="yes">
     <MajorUpgrade DowngradeErrorMessage="A newer version of RustNotes is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="RustNotesIcon" SourceFile="crates/app/assets/icons/windows/rustnotes.ico" />
-    <Property Id="ARPPRODUCTICON" Value="RustNotesIcon" />
+    <!-- The id must end in .ico: Windows Installer stores the icon under it,
+         and shortcuts (and taskbar buttons started from them) show no icon
+         for a file without an icon extension. -->
+    <Icon Id="RustNotes.ico" SourceFile="crates/app/assets/icons/windows/rustnotes.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RustNotes.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RustNotes" />
@@ -28,7 +31,7 @@
         <File Id="AppExe" Source="$(var.BinDir)/rustnotes-app.exe" KeyPath="yes">
           <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RustNotes"
                     Description="Fast notes for Obsidian vaults" WorkingDirectory="INSTALLFOLDER"
-                    Icon="RustNotesIcon" Advertise="yes" />
+                    Icon="RustNotes.ico" Advertise="yes" />
         </File>
       </Component>
       <Component>

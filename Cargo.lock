@@ -274,6 +274,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "update",
+ "usvg 0.47.0",
  "vault",
 ]
 

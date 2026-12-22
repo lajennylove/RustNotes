@@ -8,6 +8,34 @@ use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "settings.json";
 
+/// Chrome's zoom steps (Mod+= and Mod+- move between them, Mod+0 resets).
+pub const ZOOM_LEVELS: [f32; 13] = [
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+
+/// The zoom level closest to `zoom`.
+pub fn nearest_zoom(zoom: f32) -> f32 {
+    ZOOM_LEVELS
+        .iter()
+        .copied()
+        .min_by(|a, b| (a - zoom).abs().total_cmp(&(b - zoom).abs()))
+        .unwrap_or(1.0)
+}
+
+/// The next zoom level in (`larger`) or out from `zoom`; stays at the ends.
+pub fn zoom_step(zoom: f32, larger: bool) -> f32 {
+    let i = ZOOM_LEVELS
+        .iter()
+        .position(|z| *z == nearest_zoom(zoom))
+        .unwrap_or(5);
+    let i = if larger {
+        (i + 1).min(ZOOM_LEVELS.len() - 1)
+    } else {
+        i.saturating_sub(1)
+    };
+    ZOOM_LEVELS[i]
+}
+
 pub fn settings_file(state_dir: &Path) -> PathBuf {
     state_dir.join(FILE)
 }
@@ -51,6 +79,25 @@ impl Settings {
             Some(n) => self.data.insert("theme".into(), Value::String(n.into())),
             None => self.data.remove("theme"),
         };
+    }
+
+    /// The interface zoom (`"zoom"`, 1.0 when unset), one of [`ZOOM_LEVELS`].
+    pub fn zoom(&self) -> f32 {
+        self.data
+            .get("zoom")
+            .and_then(Value::as_f64)
+            .map(|z| nearest_zoom(z as f32))
+            .unwrap_or(1.0)
+    }
+
+    /// Saves a zoom level; 100 % removes the key.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = nearest_zoom(zoom);
+        if zoom == 1.0 {
+            self.data.remove("zoom");
+        } else if let Some(n) = serde_json::Number::from_f64(f64::from(zoom)) {
+            self.data.insert("zoom".into(), Value::Number(n));
+        }
     }
 
     /// Whether to look for new versions (`"updates": "off"` turns it off).
@@ -184,5 +231,20 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("\"other\": true") && text.contains("Catppuccin Latte"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zoom_levels() {
+        assert_eq!(zoom_step(1.0, true), 1.1);
+        assert_eq!(zoom_step(1.0, false), 0.9);
+        assert_eq!(zoom_step(3.0, true), 3.0);
+        assert_eq!(zoom_step(0.5, false), 0.5);
+        assert_eq!(nearest_zoom(1.3), 1.25);
+        let mut s = Settings::parse("{\"theme\": \"x\"}");
+        assert_eq!(s.zoom(), 1.0);
+        s.set_zoom(1.25);
+        assert_eq!(Settings::parse(&s.to_json()).zoom(), 1.25);
+        s.set_zoom(1.0);
+        assert!(!s.to_json().contains("zoom"));
     }
 }

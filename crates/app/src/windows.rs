@@ -8,7 +8,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Global, Task, WindowBounds, WindowHandle,
     WindowOptions, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 use std::path::{Path, PathBuf};
 
 /// The app id on Linux (Wayland app id, X11 WM_CLASS): desktops match it to
@@ -33,6 +33,25 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Options for every app window: the app draws its own title bar
+/// (gpui-component's `TitleBar`, themed, with the window buttons on Windows
+/// and Linux and the traffic lights inside it on macOS), so the content uses
+/// the whole window. Linux windows draw their own frame for it (`Root` adds
+/// the border, shadow and resize edges). `title` is still the OS window
+/// title (taskbar, window switcher).
+fn window_options(bounds: Bounds<gpui::Pixels>, title: String) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            ..TitleBar::title_bar_options()
+        }),
+        app_id: Some(APP_ID.into()),
+        window_decorations: cfg!(target_os = "linux").then_some(gpui::WindowDecorations::Client),
+        ..TitleBar::window_options()
+    }
 }
 
 /// Where app-wide settings (and the vault list) live, if anywhere.
@@ -90,15 +109,7 @@ pub fn open_vault(path: &Path, cx: &mut App) -> Result<Task<()>, String> {
     let title = vaults::name(&path);
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
     let task = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(format!("{title} - RustNotes").into()),
-                ..Default::default()
-            }),
-            app_id: Some(APP_ID.into()),
-            ..Default::default()
-        },
+        window_options(bounds, format!("{title} - RustNotes")),
         move |window, cx| {
             let handle = window.window_handle();
             cx.global_mut::<Open>().vaults.push((path, handle));
@@ -133,15 +144,7 @@ pub fn open_manager(message: Option<String>, cx: &mut App) {
     }
     let bounds = Bounds::centered(None, size(px(880.), px(560.)), cx);
     let task: Task<anyhow::Result<WindowHandle<Root>>> = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Vaults - RustNotes".into()),
-                ..Default::default()
-            }),
-            app_id: Some(APP_ID.into()),
-            ..Default::default()
-        },
+        window_options(bounds, "Vaults - RustNotes".into()),
         move |window, cx| {
             cx.global_mut::<Open>().manager = Some(window.window_handle());
             let view = cx.new(|cx| manager::Manager::new(message, window, cx));

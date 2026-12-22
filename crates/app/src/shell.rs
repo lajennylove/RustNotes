@@ -930,6 +930,7 @@ impl Shell {
                 window.remove_window();
                 return;
             }
+            "window:zoom-in" | "window:zoom-out" | "window:reset-zoom" => self.zoom_command(id, cx),
             "rustnotes:quit" => {
                 crate::appmenu::quit(cx);
                 return;
@@ -1351,8 +1352,35 @@ impl Shell {
         }
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The window's title bar (the app draws it, see `windows::window_options`):
+    /// the ☰ menu, the vault and the active note; drag it to move the window.
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let menu = self.render_app_menu(cx);
+        let theme = cx.theme();
+        let note = self.workspace.active_path().map(file_name);
+        gpui_component::TitleBar::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(menu)
+                .min_w_0()
+                .overflow_hidden()
+                .text_sm()
+                .child(app_core::vaults::name(self.vault.root()))
+                .when_some(note, |d, n| {
+                    d.child(div().text_color(theme.muted_foreground).child("/"))
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(n.to_string()),
+                        )
+                }),
+        )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         // The panel shown is picked from the ☰ menu; the header names it.
         let title = match self.side {
@@ -1366,7 +1394,6 @@ impl Shell {
             .gap_1()
             .px_2()
             .py_1()
-            .child(menu)
             .child(div().px_1().text_sm().child(title))
             .child(div().flex_1())
             .when(self.side == Side::Files, |d| {
@@ -1560,15 +1587,6 @@ impl Shell {
                 .map(|(_, b)| b)
                 .unwrap_or_else(|| div().flex_1().into_any_element())
         };
-        // The menu sits at the top left: in the sidebar, or here when the
-        // sidebar is hidden.
-        let menu = (index == 0 && !self.sidebar).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .px_1()
-                .child(self.render_app_menu(cx))
-        });
         let theme = cx.theme();
         let focused = index == self.workspace.active_pane;
         let tabs = pane.tabs.iter().enumerate().map(|(t, tab)| {
@@ -1694,7 +1712,6 @@ impl Shell {
                     .bg(theme.tab_bar)
                     .border_b_1()
                     .border_color(if focused { theme.ring } else { theme.border })
-                    .children(menu)
                     .children(tabs)
                     // The empty end of the bar: drop a tab there to put it last.
                     .child(
@@ -1984,6 +2001,7 @@ impl Render for Shell {
             // Zero-size, so clicks never move focus here; keys pressed while
             // it has focus still pass through this root's key handler.
             .child(div().size_0().track_focus(&self.focus))
+            .child(self.render_title_bar(cx))
             .child(
                 div()
                     .flex_1()

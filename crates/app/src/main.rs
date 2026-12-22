@@ -5,7 +5,12 @@
 //! workspace, commands, hotkeys) and the core crates. Editing uses
 //! gpui-component's code editor (Apache-2.0) with Markdown highlighting.
 
+// A GUI program on Windows: no console window beside the app. Debug builds
+// keep the console for their log output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod appmenu;
+mod icons;
 mod manager;
 mod shell;
 mod windows;
@@ -16,7 +21,8 @@ use std::path::PathBuf;
 fn main() {
     shell::updates::install_crash_hook();
     let arg = std::env::args().nth(1).map(PathBuf::from);
-    let app = gpui_platform::application();
+    // The title bar's window buttons (`icons.rs`).
+    let app = gpui_platform::application().with_assets(icons::Icons);
     // macOS keeps the app running with no windows: clicking its Dock icon
     // then shows the vault manager.
     app.on_reopen(|cx: &mut App| {
