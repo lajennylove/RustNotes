@@ -24,9 +24,25 @@ pub fn quit(cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| quit(cx));
-    cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+    cx.bind_keys(bindings());
     if cfg!(target_os = "macos") {
         mac_menus(cx);
+    }
+}
+
+/// The app-wide key bindings. `KeyBinding::new` panics on a keystroke it
+/// cannot parse, and it does not know `secondary-` (no OS given), so the
+/// keys are spelled per platform; a test builds them on every OS.
+fn bindings() -> Vec<KeyBinding> {
+    if cfg!(target_os = "macos") {
+        vec![
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-alt-h", HideOthers, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+        ]
+    } else {
+        vec![KeyBinding::new("ctrl-q", Quit, None)]
     }
 }
 
@@ -45,11 +61,6 @@ fn mac_menus(cx: &mut App) {
             let _ = w.update(cx, |_, window, _| window.zoom_window());
         }
     });
-    cx.bind_keys([
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-    ]);
     cx.set_menus([
         Menu {
             name: "RustNotes".into(),
@@ -73,4 +84,15 @@ fn mac_menus(cx: &mut App) {
             disabled: false,
         },
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_bindings_parse() {
+        assert!(!super::bindings().is_empty());
+        for keys in ["cmd-q", "cmd-h", "cmd-alt-h", "cmd-m", "ctrl-q"] {
+            gpui::Keystroke::parse(keys).unwrap();
+        }
+    }
 }
