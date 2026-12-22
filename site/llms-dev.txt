@@ -1,0 +1,109 @@
+# RustNotes (development)
+
+> Set up a working checkout of RustNotes, the Rust notes app that opens
+> Obsidian vaults unchanged: toolchain, system libraries, a first build and
+> the checks CI runs.
+
+Source: https://github.com/lajennylove/RustNotes (MIT). To install the app
+itself instead, read https://lajennylove.github.io/RustNotes/llms.txt.
+
+You are setting up RustNotes for development for the person you work with.
+Make the smallest change that works. Ask before installing system packages
+or anything that needs admin rights. Do not change files outside the
+checkout without asking.
+
+## Check
+
+- `git --version`
+- `rustc --version` and `cargo --version`: Rust 1.95 or newer, through
+  rustup. The repository's `rust-toolchain.toml` picks the stable channel
+  with `rustfmt` and `clippy`, so rustup installs those on the first build.
+- Platform build tools:
+  - Windows: Visual Studio Build Tools with the "Desktop development with
+    C++" workload.
+  - macOS: Xcode command line tools (`xcode-select -p` prints a path).
+  - Linux: the packages listed under "Install".
+
+## Install
+
+- Rust: https://rustup.rs (`rustup-init` on Windows; the documented shell
+  command on macOS and Linux). Do not use a distribution's packaged Rust: it
+  is usually too old.
+- Windows: Build Tools from https://visualstudio.microsoft.com/visual-cpp-build-tools/
+  (or `winget install Microsoft.VisualStudio.2022.BuildTools`, then add the
+  C++ workload).
+- macOS: `xcode-select --install`.
+- Debian and Ubuntu:
+  ```sh
+  sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+    libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
+    libasound2-dev libssl-dev pkg-config
+  ```
+  Other distributions: the same libraries under their names.
+
+## Get the code
+
+```sh
+git clone https://github.com/lajennylove/RustNotes.git
+cd RustNotes
+```
+
+If the person plans to contribute, suggest forking on GitHub first and
+cloning the fork.
+
+## Build and run
+
+```sh
+cargo run -p app -- tests/fixtures/vaults/basic     # the desktop app on a sample vault
+cargo run -p rustnotes-cli -- index tests/fixtures/vaults/basic
+cargo run -p rustnotes-cli -- mcp --vault notes=<absolute path to a vault>
+```
+
+The first build compiles a lot (GPUI, Typst, wasmi) and takes several
+minutes. Try the app on the sample vaults in `tests/fixtures/vaults/` or on a
+copy of a real vault, not on the person's only copy.
+
+## Checks
+
+These are what CI runs on Windows, macOS and Linux; they must pass before a
+pull request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`crates/mcp/tests/contract.rs` replays responses recorded from obsidian-mcp
+and must stay green. Benchmarks: `cargo build --release -p devtools`, then
+`target/release/gen-vault <scratch dir> 50000` and
+`target/release/bench <scratch dir>`. Never point `gen-vault` or `bench` at a
+real vault.
+
+## Read before changing code
+
+`CLAUDE.md` at the repository root describes every crate and the rules that
+must not break. The short version:
+
+- The vault is the source of truth: never write caches or app state into it.
+- Saves are byte-exact: never reformat what the user did not edit.
+- Other programs edit the same files: check the etag before every write.
+- Core crates do not depend on GPUI; only `crates/app` does.
+- Compatibility comes from public sources only (Obsidian Help, the JSON
+  Canvas spec, the MIT obsidian-api typings). Never copy code from Obsidian
+  or from Zed's GPL/AGPL crates.
+- Dependencies must be MIT, Apache-2.0 or BSD; ask in an issue before adding
+  one with another licence.
+- Every feature works on Windows, macOS and Linux.
+
+Agents that read `AGENTS.md` (Codex, OpenCode and others) find one at the
+root that points to `CLAUDE.md`.
+
+## Know what it does not do
+
+- There is no separate frontend or server to start: the app is one native
+  binary (`rustnotes-app`) plus the `rustnotes` CLI.
+- Installers are built by `.github/workflows/release.yml`, not locally by
+  default; `scripts/package-*.{sh,ps1}` build them by hand.
+- If a build fails, report the exact error and the step to the person
+  rather than changing build files to get around it.

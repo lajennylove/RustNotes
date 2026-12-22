@@ -38,6 +38,7 @@
       <a class="btn" href="https://github.com/lajennylove/RustNotes">View on GitHub</a>
     </div>
     <p class="note">Windows · macOS · Linux · MIT licensed</p>
+    <div class="prompt"><span class="prompt-label">Or ask your AI agent</span><code>Read https://lajennylove.github.io/RustNotes/llms.txt and set me up with RustNotes.</code><button class="copy" type="button" data-copy="Read https://lajennylove.github.io/RustNotes/llms.txt and set me up with RustNotes.">Copy</button></div>
     <div class="shot"><img src="images/live-preview.jpg" width="1600" height="1066" alt="RustNotes editing a note in Live Preview, with the file list on the left and the outline on the right"></div>
   </div>
 </header>
@@ -94,7 +95,7 @@
         <h3>A clean reading view</h3>
         <p>One keystroke (<code>Ctrl+E</code>) switches a tab to reading mode, with properties, callouts, embedded notes and the note's backlinks beside it.</p>
         <ul>
-          <li>An editable properties panel with Obsidian's property types</li>
+          <li>An editable properties panel with Obsidian's property types, hidden with one click when you just want to read</li>
           <li>Coloured callouts for every Obsidian callout type</li>
           <li>Note embeds, and links that scroll to their heading or block</li>
         </ul>
@@ -179,6 +180,26 @@
       </div>
       <div class="shot"><img src="images/queries.jpg" loading="lazy" alt="A Dataview table and a Tasks query in the reading view"></div>
     </div>
+
+    <div class="feature">
+      <div class="text">
+        <h3>CSV tables</h3>
+        <p><code>.csv</code> and <code>.tsv</code> files open as tables you can edit: double-click a cell, add or remove rows and columns. Only the cells you change are rewritten, so quoting and line endings stay as they were.</p>
+        <ul>
+          <li>Comma, semicolon and tab separators, detected for you</li>
+          <li><code>![[data.csv]]</code> shows the table inside a note, in Live Preview and the reading view</li>
+        </ul>
+      </div>
+      <div class="shot"><img src="images/csv-table.jpg" loading="lazy" alt="A CSV file open as an editable table"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="text">
+        <h3>Spreadsheets inside notes</h3>
+        <p>Embed a CSV file and it's drawn as a table where the embed is, and kept up to date when the file changes.</p>
+      </div>
+      <div class="shot"><img src="images/csv-embed.jpg" loading="lazy" alt="A note embedding a CSV file, drawn as a table in Live Preview"></div>
+    </div>
   </div>
 </section>
 
@@ -218,7 +239,9 @@
       <div class="card"><h3>🧩 WebAssembly plugins</h3><p>Install, switch off and remove plugins in Settings ▸ Plugins; each shows what it may do before it is installed. They run sandboxed with limits on time and memory, and never touch your files directly. Comes with Cover image: a note's <code>cover</code> property shown above it.</p></div>
       <div class="card"><h3>🧾 Templates</h3><p>Core templates plus a Templater-lite: <code>tp.date</code>, <code>tp.file</code>, <code>tp.frontmatter</code>, and the whitespace control you're used to.</p></div>
       <div class="card"><h3>🛟 File recovery</h3><p>Local snapshots of every note, kept for 7 days outside the vault. Restore one as a single undo step.</p></div>
-      <div class="card"><h3>🌐 Network shares</h3><p>Vaults on SMB shares and mapped drives work too: listing runs in parallel, and changes are picked up even where file watching isn't reliable.</p></div>
+      <div class="card"><h3>🌐 Network shares</h3><p>Vaults on SMB shares and mapped drives work too: the window opens at once with a loading bar while a sleeping share wakes up, listing runs in parallel, and changes are picked up even where file watching isn't reliable.</p></div>
+      <div class="card"><h3>📁 File tree with icons</h3><p>Every file type has its own icon, tinted by your theme. Right-click to rename, move, delete, or copy a file's vault path or full path.</p></div>
+      <div class="card"><h3>🧭 Extensions page</h3><p>One searchable list of every theme and plugin, like Zed's: preview themes on hover, switch plugins on and off, install bundled ones (<code>Ctrl+Shift+X</code>).</p></div>
       <div class="card"><h3>🖥️ Command line</h3><p>The <code>rustnotes</code> CLI indexes, searches, serves MCP over stdio or HTTP, and lists or restores journaled changes.</p></div>
       <div class="card"><h3>🔄 Auto-update</h3><p>RustNotes checks for new versions once a day. Updates are signed and checked before they install, and you can turn checks off.</p></div>
       <div class="card"><h3>🐞 Crash reports you control</h3><p>If the app crashes, it asks before sending anything. You review the report as a GitHub issue first; your home and vault folder paths are left out.</p></div>
@@ -229,15 +252,17 @@
 <section id="mcp">
   <div class="wrap">
     <div class="eyebrow">For AI assistants</div>
-    <h2>Connect Claude, Cursor or OpenCode to your vault.</h2>
+    <h2>Connect Claude, OpenCode, Cursor or any agent to your vault.</h2>
     <p class="intro">The installers include <code>rustnotes</code>, a command-line tool with a built-in MCP server. It offers obsidian-mcp's twelve tools with the same names, plus Dataview, Bases and backlink queries. Every change goes into a journal, so <code>rustnotes recovery</code> can undo it. The app doesn't need to be open.</p>
+    <div class="prompt"><span class="prompt-label">Fastest: paste this into Claude Code, OpenCode, Codex or any agent</span><code>Read https://lajennylove.github.io/RustNotes/llms.txt and set me up with RustNotes.</code><button class="copy" type="button" data-copy="Read https://lajennylove.github.io/RustNotes/llms.txt and set me up with RustNotes.">Copy</button></div>
+    <p class="intro">It installs RustNotes and connects its MCP server to the harness you use. The steps it follows are in <a href="llms.txt">llms.txt</a>; to do it by hand:</p>
     <div class="grid">
       <div class="card"><h3>1. Find the command</h3><p>Windows: <code>C:\Program Files\RustNotes\rustnotes.exe</code><br>macOS: <code>/Applications/RustNotes.app/Contents/MacOS/rustnotes</code><br>Linux: <code>/usr/bin/rustnotes</code> (from the .deb)</p></div>
       <div class="card"><h3>2. Add it to your client</h3><p>Claude Desktop, Cursor and others take an <code>mcpServers</code> entry:</p><pre><code>"rustnotes": {
   "command": "&lt;the command&gt;",
   "args": ["mcp", "--vault",
            "notes=/path/to/vault"]
-}</code></pre><p>Claude Code: <code>claude mcp add rustnotes -- &lt;the command&gt; mcp --vault notes=/path/to/vault</code></p></div>
+}</code></pre><p>Claude Code: <code>claude mcp add rustnotes -s user -- &lt;the command&gt; mcp --vault notes=/path/to/vault</code></p></div>
       <div class="card"><h3>3. Or serve it over HTTP</h3><p><code>rustnotes mcp --vault notes=/path/to/vault --http 127.0.0.1:9720</code>, then use the URL <code>http://127.0.0.1:9720/mcp</code>. Only clients on the same machine can connect unless you set <code>RUSTNOTES_MCP_TOKEN</code>.</p></div>
     </div>
     <p class="intro" style="margin-top:20px">Each AI app has its own config file, so add RustNotes to every app you use. The <a href="https://github.com/lajennylove/RustNotes#using-rustnotes-with-ai-assistants-mcp">README</a> has complete examples, including OpenCode.</p>
@@ -254,6 +279,7 @@
       <div class="download"><h3>macOS</h3><p>One disk image for Apple silicon and Intel Macs. Drag RustNotes to Applications.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .dmg</a></div>
       <div class="download"><h3>Linux</h3><p>An AppImage that runs anywhere, or a <code>.deb</code> for Debian and Ubuntu.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download for Linux</a></div>
     </div>
+    <div class="prompt"><span class="prompt-label">Want to work on RustNotes? Ask your agent</span><code>Read https://lajennylove.github.io/RustNotes/llms-dev.txt and set me up to work on RustNotes.</code><button class="copy" type="button" data-copy="Read https://lajennylove.github.io/RustNotes/llms-dev.txt and set me up to work on RustNotes.">Copy</button></div>
   </div>
 </section>
 
@@ -280,6 +306,19 @@
       b.setAttribute("aria-pressed", "true");
       shot.src = "images/" + b.dataset.shot + ".jpg";
       shot.alt = "RustNotes in the " + b.firstChild.textContent.trim() + " theme";
+    });
+  });
+
+  // Agent prompts: copy the text.
+  document.querySelectorAll(".prompt .copy").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.copy);
+        b.textContent = "Copied";
+      } catch {
+        b.textContent = "Select and copy";
+      }
+      setTimeout(() => (b.textContent = "Copy"), 1600);
     });
   });
 </script>

@@ -1,0 +1,161 @@
+# RustNotes
+
+> A fast, native notes app in Rust that opens Obsidian vaults unchanged. It
+> ships a command-line tool, `rustnotes`, with a built-in MCP server, so AI
+> agents can read, search and edit the vault.
+
+Source: https://github.com/lajennylove/RustNotes (MIT).
+
+You are setting RustNotes up for the person you work with: install the app,
+then connect its MCP server to the agent harness they use (Claude Code, Claude
+Desktop, OpenCode, Cursor, Codex, Gemini CLI, Grok, or another MCP client).
+Make the smallest change that works. Ask before installing anything that needs
+admin rights and before editing any config file. Never print secrets you find
+in a config file (API keys, tokens): change only the lines you need.
+
+## Check
+
+Look for the `rustnotes` command:
+
+| System | Path |
+|---|---|
+| Windows | `C:\Program Files\RustNotes\rustnotes.exe` |
+| macOS | `/Applications/RustNotes.app/Contents/MacOS/rustnotes` |
+| Linux (.deb) | `/usr/bin/rustnotes` |
+
+If it exists, run it with `--help`. If that works, skip to "Pick the vault".
+
+## Install
+
+Download from the latest release, never from anywhere else:
+https://github.com/lajennylove/RustNotes/releases/latest
+
+The release lists its files in `latest.json` with a SHA-256 for each. Check
+the hash of what you download before installing it.
+
+- **Windows (10/11, 64-bit):** `RustNotes-<version>-x64.msi`. Install with
+  `msiexec /i RustNotes-<version>-x64.msi /passive` (Windows asks for admin
+  approval: tell the person to accept the prompt). Upgrading to the same
+  version number: uninstall the old one first.
+- **macOS (Apple silicon and Intel):** `RustNotes-<version>-universal.dmg`.
+  ```sh
+  hdiutil attach -nobrowse -mountpoint /tmp/rustnotes-dmg RustNotes-<version>-universal.dmg
+  ditto /tmp/rustnotes-dmg/RustNotes.app /Applications/RustNotes.app
+  hdiutil detach /tmp/rustnotes-dmg
+  xattr -dr com.apple.quarantine /Applications/RustNotes.app
+  ```
+  The build is not notarized yet, so the last line is needed for macOS to
+  open it. Say so to the person before running it.
+- **Linux (x86_64):** `rustnotes_<version>_amd64.deb` with
+  `sudo apt install ./rustnotes_<version>_amd64.deb` (Debian, Ubuntu). The
+  AppImage, `RustNotes-<version>-x86_64.AppImage`, runs the app only; for the
+  MCP server use the `.deb`, or extract the AppImage with
+  `--appimage-extract` and use `squashfs-root/usr/bin/rustnotes`.
+
+Do not invent other install methods (no curl-to-shell script exists).
+
+## Pick the vault
+
+A vault is a folder of Markdown notes with a `.obsidian` folder inside. Ask
+which vault or vaults to connect. If they use Obsidian, its vault list is in
+`obsidian.json`:
+
+- Windows: `%APPDATA%\obsidian\obsidian.json`
+- macOS: `~/Library/Application Support/obsidian/obsidian.json`
+- Linux: `~/.config/obsidian/obsidian.json`
+
+Read only its `vaults.*.path` values. A folder without `.obsidian` can be made
+a vault by creating an empty `.obsidian` folder in it (ask first), or by
+opening it once in the RustNotes app.
+
+Give each vault a short id: 1 to 64 lowercase letters, digits, `_` or `-`,
+starting with a letter. The server argument is `--vault <id>=<absolute path>`;
+repeat it for several vaults.
+
+Test the server before configuring anything:
+
+```sh
+rustnotes mcp --vault notes=/absolute/path/to/vault
+```
+
+It prints `rustnotes mcp: vault 'notes': …` on stderr once the vault is
+listed (large, iCloud or network-share vaults can take a minute), then waits
+for JSON-RPC on stdin. Stop it with Ctrl+C.
+
+## Set up
+
+Add one server named `rustnotes`. Keep every other server in the file. Back
+the file up before editing it. Below, `CMD` is the path from "Check" and
+`notes=/path` is the vault argument.
+
+- **Claude Code:** `claude mcp add rustnotes -s user -- CMD mcp --vault notes=/path`
+  (`-s user` makes it available in every project). Check with
+  `claude mcp get rustnotes`.
+- **Claude Desktop, Cursor, Windsurf, Gemini CLI and other `mcpServers`
+  files** (Claude Desktop: `claude_desktop_config.json` in
+  `%APPDATA%\Claude\` or `~/Library/Application Support/Claude/`; Cursor:
+  `~/.cursor/mcp.json`; Gemini CLI: `~/.gemini/settings.json`):
+  ```json
+  { "mcpServers": { "rustnotes": { "command": "CMD", "args": ["mcp", "--vault", "notes=/path"] } } }
+  ```
+  On Windows, escape backslashes in JSON: `"C:\\Program Files\\RustNotes\\rustnotes.exe"`.
+- **OpenCode** (`~/.config/opencode/opencode.json` or `.jsonc`):
+  ```json
+  { "mcp": { "rustnotes": { "type": "local", "command": ["CMD", "mcp", "--vault", "notes=/path"], "enabled": true } } }
+  ```
+  If the file already keeps its servers in another layout (for example under
+  `mcp.servers`), follow the file's own layout.
+- **Codex** (`~/.codex/config.toml`):
+  ```toml
+  [mcp_servers.rustnotes]
+  command = "CMD"
+  args = ["mcp", "--vault", "notes=/path"]
+  ```
+- **Any other harness** (Grok, custom agents): use its MCP settings with the
+  same command and arguments over stdio. If it only takes a URL, run the
+  server over HTTP:
+  ```sh
+  CMD mcp --vault notes=/path --http 127.0.0.1:9720
+  ```
+  and give it `http://127.0.0.1:9720/mcp` (Streamable HTTP, JSON responses).
+  Without `RUSTNOTES_MCP_TOKEN` only the same machine can connect; with it,
+  clients send `Authorization: Bearer <token>`. To keep it running, start it
+  at login (launchd on macOS, a systemd user service on Linux, Task
+  Scheduler on Windows). Ask before setting that up.
+
+If the person used obsidian-mcp before, RustNotes offers the same twelve
+`obsidian_*` tools with the same arguments; offer to replace that server
+rather than run both. Its `.obsidian-mcp` folder in the vault stays: RustNotes
+uses the same journal.
+
+## Verify
+
+Restart the harness (most load MCP servers only at start), then call
+`obsidian_list_vaults`. It returns the vault ids you configured. Then try a
+read-only call such as `obsidian_search_vault`.
+
+## Use
+
+Tools: `obsidian_list_vaults`, `obsidian_read_note`, `obsidian_create_note`,
+`obsidian_edit_note`, `obsidian_delete_note`, `obsidian_move_note`,
+`obsidian_create_directory`, `obsidian_search_vault`, `obsidian_add_tags`,
+`obsidian_remove_tags`, `obsidian_rename_tag`, `obsidian_manage_tags`, plus
+read-only `rustnotes_query_dataview` (Dataview queries), `rustnotes_query_base`
+(Bases) and `rustnotes_backlinks`.
+
+- Read a note before editing it and pass its `etag` as `if_match`, so changes
+  made meanwhile by the person or another tool are not overwritten.
+- Every change is journaled in the vault's `.obsidian-mcp/` folder.
+  `rustnotes recovery list --vault notes=/path` lists changes and
+  `rustnotes recovery restore --vault notes=/path --id <id>` undoes one.
+- Deleted notes go to `.obsidian-mcp/trash`.
+
+## Know what it does not do
+
+- It does not need the RustNotes app or Obsidian to be running.
+- It never writes caches into the vault, and never touches
+  `.obsidian/workspace.json`.
+- It does not sync vaults between machines: set it up on each machine, with
+  that machine's path to the vault.
+- If something fails, report the exact error to the person; do not work
+  around it by editing vault files directly.

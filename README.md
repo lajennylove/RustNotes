@@ -13,6 +13,24 @@
 This README is for people who want to build or work on RustNotes. For what
 the app does, with screenshots, see the [product page](https://lajennylove.github.io/RustNotes/).
 
+## Set up with your AI agent
+
+Paste one of these into Claude Code, OpenCode, Codex, Cursor or any other
+agent:
+
+- **Install the app and connect its MCP server to your agent:**
+  ```
+  Read https://lajennylove.github.io/RustNotes/llms.txt and set me up with RustNotes.
+  ```
+- **Set up this repository for development:**
+  ```
+  Read https://lajennylove.github.io/RustNotes/llms-dev.txt and set me up to work on RustNotes.
+  ```
+
+The agent follows [`site/llms.txt`](site/llms.txt) or
+[`site/llms-dev.txt`](site/llms-dev.txt) and asks before installing anything
+or editing your config files.
+
 ## Ground rules
 
 These keep RustNotes safe to use on a vault that Obsidian, git, sync tools or
@@ -123,6 +141,10 @@ the same names and arguments, so it can replace obsidian-mcp directly. It adds:
 `rustnotes recovery list` shows the changes and `rustnotes recovery restore`
 undoes one.
 
+The quickest way to set this up is to ask your agent to follow
+[`llms.txt`](https://lajennylove.github.io/RustNotes/llms.txt) (see "Set up
+with your AI agent" above). By hand:
+
 **Where the `rustnotes` command is:**
 
 | System | Path |
@@ -154,10 +176,18 @@ On Windows use `"command": "C:\\Program Files\\RustNotes\\rustnotes.exe"` and
 a path such as `"notes=C:\\Users\\me\\Documents\\Notes"`. Restart the client
 after editing its config.
 
-**Claude Code:**
+**Claude Code** (`-s user` makes it available in every project):
 
 ```sh
-claude mcp add rustnotes -- /Applications/RustNotes.app/Contents/MacOS/rustnotes mcp --vault notes=/Users/me/Documents/Notes
+claude mcp add rustnotes -s user -- /Applications/RustNotes.app/Contents/MacOS/rustnotes mcp --vault notes=/Users/me/Documents/Notes
+```
+
+**Codex** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.rustnotes]
+command = "/Applications/RustNotes.app/Contents/MacOS/rustnotes"
+args = ["mcp", "--vault", "notes=/Users/me/Documents/Notes"]
 ```
 
 **OpenCode** (`~/.config/opencode/opencode.jsonc`):
