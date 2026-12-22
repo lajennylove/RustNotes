@@ -1,7 +1,7 @@
 # RustNotes
 
 A fast, native Rust notes app that opens Obsidian vaults unchanged. MIT licensed.
-The full plan and roadmap are in `docs/PLAN.md`.
+The plan and roadmap are in `docs/PLAN.md` when it exists: it is kept out of git (`.gitignore`).
 
 ## Rules that must not break
 - **The vault is the source of truth.** Never write caches or app state into a vault. Only `.md`, `.canvas`, `.base`, attachments and `.obsidian/*.json` are touched.

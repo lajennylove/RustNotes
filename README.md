@@ -7,8 +7,7 @@
 <p align="center">
   A fast, native notes app in Rust that opens Obsidian vaults unchanged.<br>
   <a href="https://lajennylove.github.io/RustNotes/">Product page</a> ·
-  <a href="https://github.com/lajennylove/RustNotes/releases">Downloads</a> ·
-  <a href="docs/PLAN.md">Plan</a>
+  <a href="https://github.com/lajennylove/RustNotes/releases">Downloads</a>
 </p>
 
 This README is for people who want to build or work on RustNotes. For what
@@ -77,7 +76,7 @@ crates/
 tests/fixtures/vaults/   sample vaults used by the tests
 third_party/             patched copies of upstream crates (see each NOTICE.md)
 packaging/, scripts/     installers and release tooling
-docs/                    PLAN.md (roadmap) and PLUGINS.md (plugin ABI)
+docs/                    PLUGINS.md (plugin ABI)
 ```
 
 [`CLAUDE.md`](CLAUDE.md) describes each crate in detail. Keep it up to date

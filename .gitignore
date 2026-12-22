@@ -8,3 +8,5 @@ Thumbs.db
 # PowerShell transcript logs written into the working folder
 PowerShell_transcript*.txt
 .playwright-mcp/
+# Personal plan and roadmap: kept on disk, never published.
+docs/PLAN.md
