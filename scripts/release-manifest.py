@@ -4,7 +4,8 @@ installers in a folder.
 
     release-manifest.py <dist-dir> <version> <owner/repo> <tag> [notes-file]
 
-Each installer becomes one entry keyed `<os>-<arch>-<kind>` (the keys
+Each installer becomes an entry keyed `<os>-<arch>-<kind>` (a universal
+macOS disk image one per architecture) (the keys
 `update::Install::platform_key` asks for), with its download address on the
 GitHub release for <tag>, its SHA-256 and size. Sign the output with
 `minisign -S -m latest.json`.
@@ -16,7 +17,9 @@ import re
 import sys
 
 ARCH = {"x64": "x86_64", "amd64": "x86_64", "x86_64": "x86_64",
-        "arm64": "aarch64", "aarch64": "aarch64"}
+        "arm64": "aarch64", "aarch64": "aarch64",
+        # A universal macOS app serves both architectures.
+        "universal": ("aarch64", "x86_64")}
 
 PATTERNS = [
     (r"RustNotes-.+-(?P<arch>[^-]+)\.msi$", "windows", "msi"),
@@ -46,12 +49,14 @@ def main():
         for pattern, os_name, kind in PATTERNS:
             m = re.match(pattern, path.name)
             if m and m.group("arch") in ARCH:
-                key = f"{os_name}-{ARCH[m.group('arch')]}-{kind}"
-                platforms[key] = {
+                archs = ARCH[m.group("arch")]
+                entry = {
                     "url": f"https://github.com/{repo}/releases/download/{tag}/{path.name}",
                     "sha256": sha256(path),
                     "size": path.stat().st_size,
                 }
+                for arch in archs if isinstance(archs, tuple) else (archs,):
+                    platforms[f"{os_name}-{arch}-{kind}"] = entry
     if not platforms:
         sys.exit("no installers found")
     manifest = {"version": version.lstrip("v"), "notes": notes, "platforms": platforms}

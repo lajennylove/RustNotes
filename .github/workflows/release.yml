@@ -85,7 +85,8 @@ jobs:
             xcrun notarytool store-credentials rustnotes --apple-id "$APPLE_ID" --team-id "$TEAM" --password "$APP_PASSWORD" --keychain "$keychain"
             echo "NOTARY_PROFILE=rustnotes" >> "$GITHUB_ENV"
           fi
-      - run: scripts/package-macos.sh
+      # One app for Apple silicon and Intel Macs.
+      - run: scripts/package-macos.sh --universal
       - uses: actions/upload-artifact@v4
         with:
           name: macos
