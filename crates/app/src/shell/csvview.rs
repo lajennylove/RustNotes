@@ -416,9 +416,15 @@ impl Shell {
 
     /// Tab (`back`: Shift+Tab): keeps an edit in progress, then moves to the
     /// next (previous) cell.
+    /// Tab moves sideways; while a cell is edited it keeps the edit and
+    /// goes on editing the next cell, so a row can be typed in one go.
     fn csv_tab(&mut self, path: &str, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.csv_edit.as_ref().is_some_and(|ed| ed.path == path);
         self.csv_finish_edit(true, cx);
         self.csv_select_moved(path, "tab", back, window, cx);
+        if editing && let Some((r, c)) = self.csvs.get(path).and_then(|d| d.selected) {
+            self.csv_start_edit(path, r, c, None, window, cx);
+        }
     }
 
     /// Keys on the table: arrows move, Enter starts an edit; in the cell

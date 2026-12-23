@@ -193,6 +193,8 @@ enum Pick {
         path: String,
         full: bool,
     },
+    /// Shows a file or folder in the system's file manager.
+    Reveal(String),
     Create(String),
     Command(&'static str),
     NewNoteIn(String),
@@ -1518,15 +1520,14 @@ impl Shell {
             Pick::OpenNewTab(p) => self.open(&p, true, window, cx),
             Pick::CopyPath { path, full } => {
                 let text = if full {
-                    let mut abs = self.vault.root().to_path_buf();
-                    abs.extend(path.split('/'));
-                    abs.display().to_string()
+                    self.full_path(&path).display().to_string()
                 } else {
                     path
                 };
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                 self.status = Some(format!("Copied {text}").into());
             }
+            Pick::Reveal(path) => cx.reveal_path(&self.full_path(&path)),
             Pick::Create(name) => {
                 let folder = self.new_note_folder();
                 self.create_note(&folder, &name, window, cx)

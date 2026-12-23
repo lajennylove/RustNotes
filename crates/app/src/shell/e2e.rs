@@ -622,6 +622,14 @@ impl Harness {
     }
 }
 
+/// Select all in a text field: Cmd+A on macOS, where Ctrl+A goes to the
+/// line start.
+const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
 #[gpui::test]
 fn csv_tables_move_and_edit_like_a_spreadsheet(cx: &mut TestAppContext) {
     let mut h = Harness::new("note", cx);
@@ -647,7 +655,7 @@ fn csv_tables_move_and_edit_like_a_spreadsheet(cx: &mut TestAppContext) {
     assert_eq!(h.csv_selected(), Some((1, 1)));
     h.keys("enter");
     assert_eq!(h.csv_editing(), Some((1, 1)));
-    h.keys("ctrl-a");
+    h.keys(SELECT_ALL);
     h.type_text("20");
     h.keys("enter");
     assert_eq!(h.csv_editing(), None);
@@ -668,13 +676,20 @@ fn csv_tables_move_and_edit_like_a_spreadsheet(cx: &mut TestAppContext) {
     h.keys("right");
     assert_eq!(h.csv_selected(), Some((1, 2)));
 
-    // Tab while editing keeps the edit and moves right.
+    // Tab while editing keeps the edit and goes on editing the next cell,
+    // text kept and the caret at its end; Shift+Tab goes back the same way.
     h.keys("left enter");
-    h.keys("ctrl-a");
+    h.keys(SELECT_ALL);
     h.type_text("21");
     h.keys("tab");
-    assert_eq!(h.csv_editing(), None);
+    assert_eq!(h.csv_editing(), Some((1, 2)));
     assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,3\n4,5,6\n");
+    h.type_text("9");
+    h.keys("shift-tab");
+    assert_eq!(h.csv_editing(), Some((1, 1)));
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,39\n4,5,6\n");
+    h.keys("escape right");
+    assert_eq!(h.csv_editing(), None);
     assert_eq!(h.csv_selected(), Some((1, 2)));
 
     // Typing a character starts an edit that replaces the cell, once.
@@ -719,4 +734,32 @@ fn csv_moves_scroll_the_cell_into_view(cx: &mut TestAppContext) {
     }
     assert_eq!(h.csv_selected(), Some((1, 0)));
     assert_eq!(offset(&mut h), 0.0);
+}
+
+#[gpui::test]
+fn every_tree_row_can_be_shown_in_the_file_manager(cx: &mut TestAppContext) {
+    let h = Harness::new("note", cx);
+    let root = h._dir.path().to_path_buf();
+    for (path, is_dir) in [
+        ("Folder/Sub", true),
+        ("Folder/A note.md", false),
+        ("pic.png", false),
+    ] {
+        let (picks, full) = h.cx.read(|cx| {
+            let s = h.shell.read(cx);
+            (s.menu_picks(path, is_dir), s.full_path(path))
+        });
+        let shown: Vec<&String> = picks
+            .iter()
+            .filter_map(|(label, pick)| match pick {
+                super::Pick::Reveal(p) if label.as_ref() == super::files::REVEAL_LABEL => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [path], "{path}");
+        assert_eq!(
+            full,
+            path.split('/').fold(root.clone(), |p, part| p.join(part))
+        );
+    }
 }

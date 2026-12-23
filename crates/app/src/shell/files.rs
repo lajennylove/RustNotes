@@ -477,6 +477,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// The file's or folder's full path on disk.
+    pub(super) fn full_path(&self, path: &str) -> std::path::PathBuf {
+        let mut abs = self.vault.root().to_path_buf();
+        abs.extend(path.split('/').filter(|part| !part.is_empty()));
+        abs
+    }
+
     /// Context-menu entries for a row.
     pub(super) fn menu_picks(&self, path: &str, is_dir: bool) -> Vec<(gpui::SharedString, Pick)> {
         let p = path.to_string();
@@ -505,6 +512,7 @@ impl Shell {
                         full: true,
                     },
                 ),
+                (REVEAL_LABEL.into(), Pick::Reveal(p.clone())),
                 (
                     "Delete folder".into(),
                     Pick::Ask(Overlay::ConfirmDeleteFolder { path: p }),
@@ -535,6 +543,7 @@ impl Shell {
                         full: true,
                     },
                 ),
+                (REVEAL_LABEL.into(), Pick::Reveal(p.clone())),
                 (
                     "Delete".into(),
                     Pick::Ask(Overlay::ConfirmDelete { path: p }),
@@ -564,6 +573,7 @@ impl Shell {
                         full: true,
                     },
                 ),
+                (REVEAL_LABEL.into(), Pick::Reveal(p.clone())),
                 (
                     "Delete".into(),
                     Pick::Ask(Overlay::ConfirmDelete { path: p }),
@@ -725,3 +735,13 @@ fn plural(n: usize, what: &str) -> String {
         format!("{n} {what}s")
     }
 }
+
+/// The context-menu entry that shows a file in the system's file manager,
+/// named the way each system names it.
+pub(super) const REVEAL_LABEL: &str = if cfg!(target_os = "windows") {
+    "Show in Explorer"
+} else if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else {
+    "Show in file manager"
+};

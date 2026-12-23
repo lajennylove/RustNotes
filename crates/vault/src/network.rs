@@ -195,10 +195,16 @@ mod tests {
         assert!(cloud_components(Path::new(
             "/Users/me/Library/CloudStorage/GoogleDrive-me@x.com/My Drive/kb"
         )));
+        // Backslashes separate folders only on Windows.
+        if cfg!(windows) {
+            assert!(cloud_components(Path::new(
+                r"C:\Users\me\OneDrive - Company\kb"
+            )));
+            assert!(cloud_components(Path::new(r"C:\Users\me\iCloudDrive\kb")));
+        }
         assert!(cloud_components(Path::new(
-            r"C:\Users\me\OneDrive - Company\kb"
+            "/home/me/OneDrive - Company/kb"
         )));
-        assert!(cloud_components(Path::new(r"C:\Users\me\iCloudDrive\kb")));
         assert!(cloud_components(Path::new("/home/me/Dropbox/kb")));
         assert!(!cloud_components(Path::new("/Users/me/Documents/kb")));
         assert!(!cloud_components(Path::new(
