@@ -122,6 +122,12 @@ the file up before editing it. Below, `CMD` is the path from "Check" and
   clients send `Authorization: Bearer <token>`. To keep it running, start it
   at login (launchd on macOS, a systemd user service on Linux, Task
   Scheduler on Windows). Ask before setting that up.
+- **Updates on Windows:** the installer stops every running `rustnotes.exe`
+  to replace it, so a stdio server started by a harness drops until the
+  harness reconnects it (in Claude Code: `/mcp`). If the person needs the
+  server to stay up across updates, suggest the HTTP server started at login
+  with a loop that starts it again after an update, and the URL in the
+  harness instead of the command.
 
 If the person used obsidian-mcp before, RustNotes offers the same twelve
 `obsidian_*` tools with the same arguments; offer to replace that server

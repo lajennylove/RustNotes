@@ -194,23 +194,33 @@ fn take_http(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
 
 fn mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (http, args) = take_http(args)?;
-    let server = mcp::Server::new_listing_in_background(parse_vaults(&args)?)?;
-    for (id, watching, rescan) in server.watch_status() {
-        // stderr only: stdout carries the MCP protocol.
-        let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
-        eprintln!("rustnotes mcp: vault '{id}': watching {watching}, full rescan {rescan}");
-    }
-    // In the background: waiting for another writer's lock (a network share,
-    // iCloud) must not hold up `initialize`. Writes wait for it.
-    server.recover_in_background();
-    server.warm_in_background();
+    let options = live::Options {
+        background_scan: true,
+        ..live::Options::default()
+    };
+    // `initialize` is answered before the vaults are opened: on a network
+    // share that is asleep, opening can outlast the client's patience.
+    let server = mcp::deferred::Deferred::start(parse_vaults(&args)?, options, |server| {
+        for (id, watching, rescan) in server.watch_status() {
+            // stderr only: stdout carries the MCP protocol.
+            let rescan = rescan.map_or("no".to_string(), |d| format!("every {}s", d.as_secs()));
+            eprintln!("rustnotes mcp: vault '{id}': watching {watching}, full rescan {rescan}");
+        }
+        // In the background: waiting for another writer's lock (a network
+        // share, iCloud) must not hold up tool calls. Writes wait for it.
+        server.recover_in_background();
+        server.warm_in_background();
+    })?;
     match http {
-        None => server.serve_stdio()?,
+        None => {
+            use mcp::Handler;
+            server.serve_stdio()?
+        }
         Some(addr) => {
             let token = std::env::var("RUSTNOTES_MCP_TOKEN").ok();
             let authenticated = token.as_deref().is_some_and(|t| !t.is_empty());
             let options = mcp::http::HttpOptions { token, workers: 4 };
-            let running = mcp::http::serve(std::sync::Arc::new(server), &addr, options)?;
+            let running = mcp::http::serve(server, &addr, options)?;
             eprintln!(
                 "rustnotes mcp: serving {} ({})",
                 running.url(),

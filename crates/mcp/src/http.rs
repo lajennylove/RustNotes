@@ -14,7 +14,7 @@
 //! - with a token, every request needs `Authorization: Bearer <token>`
 //!   (compared in constant time).
 
-use crate::{PROTOCOL_VERSIONS, Server, parse_error};
+use crate::{Handler, PROTOCOL_VERSIONS, parse_error};
 use serde_json::Value;
 use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -67,7 +67,11 @@ impl HttpServer {
 
 /// Starts serving `server` on `addr` (for example `127.0.0.1:8765`; port 0
 /// picks a free port).
-pub fn serve(server: Arc<Server>, addr: &str, options: HttpOptions) -> Result<HttpServer, String> {
+pub fn serve<H: Handler + 'static>(
+    server: Arc<H>,
+    addr: &str,
+    options: HttpOptions,
+) -> Result<HttpServer, String> {
     let resolved: SocketAddr = addr
         .to_socket_addrs()
         .map_err(|e| format!("invalid --http address '{addr}': {e}"))?
@@ -95,7 +99,7 @@ pub fn serve(server: Arc<Server>, addr: &str, options: HttpOptions) -> Result<Ht
                 .name(format!("mcp-http-{i}"))
                 .spawn(move || {
                     while let Ok(request) = http.recv() {
-                        handle(&server, &guard, request);
+                        handle(server.as_ref(), &guard, request);
                     }
                 })
                 .expect("spawn HTTP worker")
@@ -200,7 +204,7 @@ fn error_body(message: &str) -> String {
         .to_string()
 }
 
-fn handle(server: &Server, guard: &Guard, mut request: tiny_http::Request) {
+fn handle(server: &dyn Handler, guard: &Guard, mut request: tiny_http::Request) {
     if let Err((status, message)) = guard.check(&request) {
         let extra: &[(&str, &str)] = if status == 401 {
             &[("WWW-Authenticate", "Bearer")]
@@ -290,6 +294,7 @@ fn handle(server: &Server, guard: &Guard, mut request: tiny_http::Request) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Server;
     use std::io::Write;
     use std::net::TcpStream;
 

@@ -8081,6 +8081,7 @@ dependencies = [
  "export",
  "import",
  "index",
+ "live",
  "mcp",
  "rayon",
  "resolve",

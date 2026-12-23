@@ -8,6 +8,7 @@
 //! Transport: newline-delimited JSON-RPC over stdio. Streamable HTTP comes later.
 
 mod args;
+pub mod deferred;
 pub mod error;
 pub mod extra;
 mod folders;
@@ -76,6 +77,105 @@ fn valid_vault_id(id: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+/// The checks on `(id, path)` pairs that need no disk access: at least one
+/// vault, valid unique ids, absolute paths.
+pub fn check_config(vaults: &[(String, PathBuf)]) -> Result<(), String> {
+    if vaults.is_empty() {
+        return Err("At least one --vault is required.".into());
+    }
+    for (i, (id, root)) in vaults.iter().enumerate() {
+        if !valid_vault_id(id) {
+            return Err(format!(
+                "Vault id '{id}' is invalid: use 1-64 lowercase letters, numbers, underscores or hyphens, beginning with a letter."
+            ));
+        }
+        if vaults[..i].iter().any(|(other, _)| other == id) {
+            return Err(format!("Vault id '{id}' is configured twice."));
+        }
+        if !root.is_absolute() {
+            return Err(format!("Vault '{id}' must use an absolute path."));
+        }
+    }
+    Ok(())
+}
+
+/// Answers JSON-RPC messages: a [`Server`], or a [`deferred::Deferred`] one
+/// that opens its vaults after it starts answering.
+pub trait Handler: Send + Sync {
+    /// Handles one parsed JSON-RPC message; `None` for notifications and
+    /// responses, which get no reply.
+    fn handle_value(&self, msg: &Value) -> Option<Value>;
+
+    /// Handles one JSON-RPC message; returns the response line, if any.
+    fn handle_message(&self, line: &str) -> Option<String> {
+        match serde_json::from_str::<Value>(line) {
+            Ok(msg) => self.handle_value(&msg).map(|v| v.to_string()),
+            Err(_) => Some(parse_error().to_string()),
+        }
+    }
+
+    /// Serves MCP over stdin/stdout until stdin closes.
+    fn serve_stdio(&self) -> std::io::Result<()> {
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout().lock();
+        for line in stdin.lock().lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(reply) = self.handle_message(&line) {
+                writeln!(stdout, "{reply}")?;
+                stdout.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Handler for Server {
+    fn handle_value(&self, msg: &Value) -> Option<Value> {
+        respond(msg, |name, args| self.call_tool_catching(name, args))
+    }
+}
+
+/// The reply to one message, with `call` running `tools/call`. Everything
+/// else (`initialize`, `ping`, `tools/list`) needs no vault.
+pub(crate) fn respond(msg: &Value, call: impl FnOnce(&str, &Value) -> Value) -> Option<Value> {
+    let id = msg.get("id").cloned()?; // notifications get no reply
+    msg.get("method")?; // a response from the client: no reply
+    let method = msg["method"].as_str().unwrap_or("");
+    let params = &msg["params"];
+    let result = match method {
+        "initialize" => {
+            let requested = params["protocolVersion"].as_str().unwrap_or("");
+            let version = if PROTOCOL_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                PROTOCOL_VERSIONS[0]
+            };
+            Ok(json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                "instructions": INSTRUCTIONS,
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": all_tool_definitions() })),
+        "tools/call" => match params["name"].as_str() {
+            Some(name) => Ok(call(name, &params["arguments"])),
+            None => Err((-32602, "Missing tool name".to_string())),
+        },
+        other => Err((-32601, format!("Method not found: {other}"))),
+    };
+    Some(match result {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err((code, message)) => {
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+        }
+    })
+}
+
 impl Server {
     /// Configures vaults from `(id, absolute path)` pairs, with obsidian-mcp's checks.
     pub fn new(vaults: Vec<(String, PathBuf)>) -> Result<Self, String> {
@@ -101,22 +201,9 @@ impl Server {
         vaults: Vec<(String, PathBuf)>,
         options: live::Options,
     ) -> Result<Self, String> {
-        if vaults.is_empty() {
-            return Err("At least one --vault is required.".into());
-        }
+        check_config(&vaults)?;
         let mut map = BTreeMap::new();
         for (id, root) in vaults {
-            if !valid_vault_id(&id) {
-                return Err(format!(
-                    "Vault id '{id}' is invalid: use 1-64 lowercase letters, numbers, underscores or hyphens, beginning with a letter."
-                ));
-            }
-            if map.contains_key(&id) {
-                return Err(format!("Vault id '{id}' is configured twice."));
-            }
-            if !root.is_absolute() {
-                return Err(format!("Vault '{id}' must use an absolute path."));
-            }
             let root = std::fs::canonicalize(&root)
                 .map_err(|e| format!("Vault '{id}' path cannot be resolved: {e}"))?;
             if !root.join(".obsidian").is_dir() {
@@ -347,59 +434,12 @@ impl Server {
         }
     }
 
-    /// Handles one JSON-RPC message; returns the response line, if any.
-    pub fn handle_message(&self, line: &str) -> Option<String> {
-        match serde_json::from_str::<Value>(line) {
-            Ok(msg) => self.handle_value(&msg).map(|v| v.to_string()),
-            Err(_) => Some(parse_error().to_string()),
-        }
-    }
-
-    /// Handles one parsed JSON-RPC message; `None` for notifications and
-    /// responses, which get no reply.
-    pub fn handle_value(&self, msg: &Value) -> Option<Value> {
-        let id = msg.get("id").cloned()?; // notifications get no reply
-        msg.get("method")?; // a response from the client: no reply
-        let method = msg["method"].as_str().unwrap_or("");
-        let params = &msg["params"];
-        let result = match method {
-            "initialize" => {
-                let requested = params["protocolVersion"].as_str().unwrap_or("");
-                let version = if PROTOCOL_VERSIONS.contains(&requested) {
-                    requested
-                } else {
-                    PROTOCOL_VERSIONS[0]
-                };
-                Ok(json!({
-                    "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
-                }))
-            }
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": all_tool_definitions() })),
-            "tools/call" => match params["name"].as_str() {
-                Some(name) => Ok(self.call_tool_catching(name, &params["arguments"])),
-                None => Err((-32602, "Missing tool name".to_string())),
-            },
-            other => Err((-32601, format!("Method not found: {other}"))),
-        };
-        let response = match result {
-            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
-            Err((code, message)) => {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-            }
-        };
-        Some(response)
-    }
-
     /// `call_tool`, with a panic turned into an error result: a bug in one
     /// tool must not take down the stdio loop or an HTTP worker (with every
     /// worker gone, the server would accept connections and never answer).
     /// A write interrupted this way is left like one interrupted by a crash,
     /// and `recover_incomplete` rolls it back at the next start.
-    fn call_tool_catching(&self, name: &str, args: &Value) -> Value {
+    pub(crate) fn call_tool_catching(&self, name: &str, args: &Value) -> Value {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call_tool(name, args)))
         {
             Ok(v) => v,
@@ -418,22 +458,5 @@ impl Server {
                 })
             }
         }
-    }
-
-    /// Serves MCP over stdin/stdout until stdin closes.
-    pub fn serve_stdio(&self) -> std::io::Result<()> {
-        let stdin = std::io::stdin();
-        let mut stdout = std::io::stdout().lock();
-        for line in stdin.lock().lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle_message(&line) {
-                writeln!(stdout, "{reply}")?;
-                stdout.flush()?;
-            }
-        }
-        Ok(())
     }
 }

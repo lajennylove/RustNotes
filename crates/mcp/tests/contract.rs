@@ -2,6 +2,7 @@
 //! recorded against a copy of tests/fixtures/vaults/basic) and requires our
 //! server to give the same results, in the same order, on the same vault.
 
+use mcp::Handler;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
