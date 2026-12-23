@@ -1,7 +1,9 @@
 //! `.csv` and `.tsv` files open in a table tab: the first row is drawn as
-//! the header, a click selects a cell, a double-click edits it (Enter or
-//! leaving the cell keeps the edit, Esc drops it), and the toolbar adds or
-//! removes rows and columns. Every change is written at once with
+//! the header, a click selects a cell and gives the table the keyboard. Like
+//! a spreadsheet: arrow keys move, Tab/Shift+Tab move right/left, Enter (or a
+//! double-click) edits the cell; while editing, Enter keeps the edit
+//! and moves down, Tab keeps it and moves sideways, Esc drops it, and
+//! leaving the cell keeps it. The toolbar adds or removes rows and columns. Every change is written at once with
 //! `if_match` through `app_core::csv`, which rewrites only the bytes that
 //! changed; outside changes reload the table.
 
@@ -9,9 +11,10 @@ use super::Shell;
 use app_core::csv::{self, Table};
 use gpui::App;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -23,6 +26,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
+
+gpui::actions!(csv_table, [NextCell, PreviousCell]);
+
+/// The table's key context: Tab and Shift+Tab move between cells there
+/// instead of moving the focus on (the root binds them for that).
+const CONTEXT: &str = "CsvTable";
+
+/// Binds Tab and Shift+Tab in tables. Call once at startup.
+pub fn init(cx: &mut gpui::App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("tab", NextCell, Some(CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", PreviousCell, Some(CONTEXT)),
+    ]);
+}
 
 const ROW_HEIGHT: f32 = 28.0;
 const GUTTER: f32 = 48.0;
@@ -41,6 +58,38 @@ pub(super) struct CsvDoc {
     widths: Arc<Vec<f32>>,
     selected: Option<(usize, usize)>,
     scroll: UniformListScrollHandle,
+    /// The table's keyboard focus (made on first draw).
+    focus: Option<FocusHandle>,
+}
+
+/// The cell a key moves the selection to, if it is a move: arrows, Tab and
+/// Shift+Tab (which wrap to the next or previous row, like a spreadsheet).
+/// Stays inside `rows` × `columns`.
+fn moved(
+    (r, c): (usize, usize),
+    key: &str,
+    shift: bool,
+    rows: usize,
+    columns: usize,
+) -> Option<(usize, usize)> {
+    if rows == 0 || columns == 0 {
+        return None;
+    }
+    let last_r = rows - 1;
+    let last_c = columns - 1;
+    Some(match (key, shift) {
+        ("up", _) => (r.saturating_sub(1), c),
+        ("down", _) => ((r + 1).min(last_r), c),
+        ("left", _) => (r, c.saturating_sub(1)),
+        ("right", _) => (r, (c + 1).min(last_c)),
+        ("tab", false) if c < last_c => (r, c + 1),
+        ("tab", false) if r < last_r => (r + 1, 0),
+        ("tab", false) => (r, c),
+        ("tab", true) if c > 0 => (r, c - 1),
+        ("tab", true) if r > 0 => (r - 1, last_c),
+        ("tab", true) => (r, c),
+        _ => return None,
+    })
 }
 
 /// The cell being edited.
@@ -90,6 +139,7 @@ impl CsvDoc {
             widths: Arc::new(Vec::new()),
             selected: None,
             scroll: UniformListScrollHandle::new(),
+            focus: None,
         };
         doc.set_text(path, text);
         Ok(doc)
@@ -221,11 +271,17 @@ impl Shell {
             state.set_value(value, window, cx);
             state
         });
+        let p = path.to_string();
         let subscription = cx.subscribe_in(
             &input,
             window,
-            |this: &mut Self, _, event: &InputEvent, _window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+            move |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                // Like a spreadsheet: Enter keeps the edit and goes down.
+                InputEvent::PressEnter { .. } => {
+                    this.csv_finish_edit(true, cx);
+                    this.csv_select_moved(&p, "down", false, window, cx);
+                }
+                InputEvent::Blur => {
                     this.csv_finish_edit(true, cx);
                     cx.notify();
                 }
@@ -255,6 +311,115 @@ impl Shell {
             });
         }
         cx.notify();
+    }
+
+    /// The selected cell of `path` (tests).
+    #[cfg(test)]
+    pub(super) fn csv_selected(&self, path: &str) -> Option<(usize, usize)> {
+        self.csvs.get(path).and_then(|d| d.selected)
+    }
+
+    /// The cell being edited, as `(path, row, column)` (tests).
+    #[cfg(test)]
+    pub(super) fn csv_editing(&self) -> Option<(String, usize, usize)> {
+        self.csv_edit
+            .as_ref()
+            .map(|e| (e.path.clone(), e.row, e.column))
+    }
+
+    /// Selects a cell and gives the table the keyboard, as a click does (tests).
+    #[cfg(test)]
+    pub(super) fn csv_click(
+        &mut self,
+        path: &str,
+        cell: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self.csvs.get_mut(path) {
+            doc.selected = Some(cell);
+        }
+        self.csv_focus(path, window, cx);
+        cx.notify();
+    }
+
+    /// Gives the table the keyboard.
+    fn csv_focus(&self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.csvs.get(path).and_then(|d| d.focus.as_ref()) {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// Moves the selection by a key ([`moved`]), scrolls it into view and
+    /// gives the table the keyboard. False if the key is not a move.
+    fn csv_select_moved(
+        &mut self,
+        path: &str,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(doc) = self.csvs.get_mut(path) else {
+            return false;
+        };
+        let from = doc.selected.unwrap_or((0, 0));
+        let Some(to) = moved(from, key, shift, doc.table.rows.len(), doc.table.columns()) else {
+            return false;
+        };
+        doc.selected = Some(to);
+        doc.scroll.scroll_to_item(to.0, ScrollStrategy::Nearest);
+        self.csv_focus(path, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Tab (`back`: Shift+Tab): keeps an edit in progress, then moves to the
+    /// next (previous) cell.
+    fn csv_tab(&mut self, path: &str, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.csv_finish_edit(true, cx);
+        self.csv_select_moved(path, "tab", back, window, cx);
+    }
+
+    /// Keys on the table: arrows move, Enter starts an edit; in the cell
+    /// being edited, Esc drops the edit. Other keys while editing belong to
+    /// the cell's text field. Tab comes as actions (see [`init`]).
+    fn csv_key(
+        &mut self,
+        path: &str,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = e.keystroke.key.as_str();
+        let m = &e.keystroke.modifiers;
+        if m.control || m.platform || m.alt || m.function {
+            return;
+        }
+        if self.csv_edit.as_ref().is_some_and(|ed| ed.path == path) {
+            match key {
+                "escape" => {
+                    self.csv_finish_edit(false, cx);
+                    self.csv_focus(path, window, cx);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let handled = match key {
+            "enter" => match self.csvs.get(path).and_then(|d| d.selected) {
+                Some((r, c)) => {
+                    self.csv_start_edit(path, r, c, window, cx);
+                    true
+                }
+                None => self.csv_select_moved(path, "up", false, window, cx),
+            },
+            _ => self.csv_select_moved(path, key, m.shift, window, cx),
+        };
+        if handled {
+            cx.stop_propagation();
+        }
     }
 
     fn csv_toolbar(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -331,13 +496,17 @@ impl Shell {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!(
-                        "{rows} rows · {columns} columns · {delimiter}-separated · double-click a cell to edit"
+                        "{rows} rows · {columns} columns · {delimiter}-separated · arrows move, Enter edits"
                     )),
             )
             .into_any_element()
     }
 
     pub(super) fn render_csv(&mut self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let focus = match self.csvs.get_mut(path) {
+            Some(doc) => doc.focus.get_or_insert_with(|| cx.focus_handle()).clone(),
+            None => cx.focus_handle(),
+        };
         let Some(doc) = self.csvs.get(path) else {
             return div()
                 .p_4()
@@ -374,12 +543,40 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_x_scroll()
-                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "escape"
-                            && this.csv_edit.as_ref().is_some_and(|ed| ed.path == p)
-                        {
-                            this.csv_finish_edit(false, cx);
-                            cx.stop_propagation();
+                    .track_focus(&focus)
+                    .key_context(CONTEXT)
+                    .on_key_down(cx.listener({
+                        let p = p.clone();
+                        move |this, e: &KeyDownEvent, window, cx| {
+                            this.csv_key(&p, e, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener({
+                        let p = p.clone();
+                        move |this, _: &NextCell, window, cx| this.csv_tab(&p, false, window, cx)
+                    }))
+                    .on_action(cx.listener({
+                        let p = p.clone();
+                        move |this, _: &PreviousCell, window, cx| this.csv_tab(&p, true, window, cx)
+                    }))
+                    // In the cell being edited, Tab belongs to the table, not
+                    // to the text field (which would indent).
+                    .capture_action(cx.listener({
+                        let p = p.clone();
+                        move |this, _: &gpui_base::input::IndentInline, window, cx| {
+                            if this.csv_edit.as_ref().is_some_and(|e| e.path == p) {
+                                this.csv_tab(&p, false, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }))
+                    .capture_action(cx.listener({
+                        let p = p.clone();
+                        move |this, _: &gpui_base::input::OutdentInline, window, cx| {
+                            if this.csv_edit.as_ref().is_some_and(|e| e.path == p) {
+                                this.csv_tab(&p, true, window, cx);
+                                cx.stop_propagation();
+                            }
                         }
                     }))
                     .child(
@@ -451,6 +648,7 @@ impl Shell {
                                     if let Some(doc) = this.csvs.get_mut(&p) {
                                         doc.selected = Some((r, c));
                                     }
+                                    this.csv_focus(&p, window, cx);
                                     cx.notify();
                                 }
                                 cx.stop_propagation();
@@ -554,5 +752,27 @@ pub(super) fn preview_for_editor(
             .detach();
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved;
+
+    #[test]
+    fn keys_move_like_a_spreadsheet() {
+        // 3 rows × 2 columns.
+        assert_eq!(moved((0, 0), "up", false, 3, 2), Some((0, 0)));
+        assert_eq!(moved((0, 0), "down", false, 3, 2), Some((1, 0)));
+        assert_eq!(moved((2, 1), "down", false, 3, 2), Some((2, 1)));
+        assert_eq!(moved((1, 0), "right", false, 3, 2), Some((1, 1)));
+        assert_eq!(moved((1, 1), "right", false, 3, 2), Some((1, 1)));
+        assert_eq!(moved((1, 1), "left", false, 3, 2), Some((1, 0)));
+        // Tab wraps to the next row, Shift+Tab to the previous one.
+        assert_eq!(moved((0, 1), "tab", false, 3, 2), Some((1, 0)));
+        assert_eq!(moved((1, 0), "tab", true, 3, 2), Some((0, 1)));
+        assert_eq!(moved((2, 1), "tab", false, 3, 2), Some((2, 1)));
+        assert_eq!(moved((0, 0), "a", false, 3, 2), None);
+        assert_eq!(moved((0, 0), "down", false, 0, 0), None);
     }
 }

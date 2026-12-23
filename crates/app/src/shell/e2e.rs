@@ -37,6 +37,7 @@ impl Harness {
         cx.update(|cx| {
             gpui_component::init(cx);
             super::theme::init(cx);
+            super::init(cx);
         });
         let window = cx.add_window(|window, cx| {
             let view = cx.new(|cx| Shell::new(prepared, window, cx));
@@ -593,4 +594,86 @@ fn table_typing_speed(cx: &mut TestAppContext) {
         "memory grew {:.0} MB",
         end_mb - start_mb
     );
+}
+
+const CSV: &str = "data.csv";
+
+impl Harness {
+    /// Opens `data.csv` with `text` beside the note, in a tab of its own.
+    fn open_csv(&mut self, text: &str) {
+        std::fs::write(self._dir.path().join(CSV), text).unwrap();
+        self.shell
+            .update_in(&mut self.cx, |s, window, cx| s.open(CSV, false, window, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn csv_on_disk(&self) -> String {
+        std::fs::read_to_string(self._dir.path().join(CSV)).unwrap()
+    }
+
+    fn csv_selected(&mut self) -> Option<(usize, usize)> {
+        self.cx.read(|cx| self.shell.read(cx).csv_selected(CSV))
+    }
+
+    fn csv_editing(&mut self) -> Option<(usize, usize)> {
+        self.cx
+            .read(|cx| self.shell.read(cx).csv_editing())
+            .map(|(_, r, c)| (r, c))
+    }
+}
+
+#[gpui::test]
+fn csv_tables_move_and_edit_like_a_spreadsheet(cx: &mut TestAppContext) {
+    let mut h = Harness::new("note", cx);
+    h.open_csv("a,b,c\n1,2,3\n4,5,6\n");
+    h.shell.update_in(&mut h.cx, |s, window, cx| {
+        s.csv_click(CSV, (0, 0), window, cx)
+    });
+    h.cx.run_until_parked();
+
+    // Arrows move and stop at the edges.
+    h.keys("down right right right");
+    assert_eq!(h.csv_selected(), Some((1, 2)));
+    h.keys("up up up left");
+    assert_eq!(h.csv_selected(), Some((0, 1)));
+    // Tab wraps to the next row; Shift+Tab back.
+    h.keys("tab tab");
+    assert_eq!(h.csv_selected(), Some((1, 0)));
+    h.keys("shift-tab");
+    assert_eq!(h.csv_selected(), Some((0, 2)));
+
+    // Enter edits; Enter again keeps the edit and moves down.
+    h.keys("down left");
+    assert_eq!(h.csv_selected(), Some((1, 1)));
+    h.keys("enter");
+    assert_eq!(h.csv_editing(), Some((1, 1)));
+    h.keys("ctrl-a");
+    h.type_text("20");
+    h.keys("enter");
+    assert_eq!(h.csv_editing(), None);
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,20,3\n4,5,6\n");
+    assert_eq!(h.csv_selected(), Some((2, 1)));
+
+    // The keyboard stays with the table: arrows still move.
+    h.keys("up");
+    assert_eq!(h.csv_selected(), Some((1, 1)));
+
+    // Esc drops an edit and keeps the keyboard.
+    h.keys("enter");
+    assert_eq!(h.csv_editing(), Some((1, 1)));
+    h.type_text("zzz");
+    h.keys("escape");
+    assert_eq!(h.csv_editing(), None);
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,20,3\n4,5,6\n");
+    h.keys("right");
+    assert_eq!(h.csv_selected(), Some((1, 2)));
+
+    // Tab while editing keeps the edit and moves right.
+    h.keys("left enter");
+    h.keys("ctrl-a");
+    h.type_text("21");
+    h.keys("tab");
+    assert_eq!(h.csv_editing(), None);
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,3\n4,5,6\n");
+    assert_eq!(h.csv_selected(), Some((1, 2)));
 }

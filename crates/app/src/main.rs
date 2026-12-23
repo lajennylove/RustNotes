@@ -34,6 +34,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         shell::theme::init(cx);
+        shell::init(cx);
         appmenu::init(cx);
         windows::init(cx);
         // Not checked here: a vault on a sleeping network share would keep

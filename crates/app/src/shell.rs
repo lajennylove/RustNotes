@@ -36,6 +36,11 @@ mod slash;
 mod stack;
 mod styling;
 pub mod theme;
+
+/// App-wide key bindings of the shell's views. Call once at startup.
+pub fn init(cx: &mut gpui::App) {
+    csvview::init(cx);
+}
 mod theme_editor;
 mod toolbar;
 pub mod updates;
@@ -448,6 +453,9 @@ impl Shell {
             // Unsaved edits must survive quitting within the autosave delay.
             cx.on_app_quit(|this: &mut Self, _cx| {
                 this.save_everything();
+                // File actions release the vault's write lock on a thread;
+                // leave none behind for obsidian-mcp to wait out.
+                mcp::txn::wait_for_unlocks();
                 async {}
             }),
         ];

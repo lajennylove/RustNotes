@@ -28,8 +28,10 @@ pub(crate) fn commit(
     changes: Vec<Change>,
     touched: &[String],
 ) -> Result<String, ToolFailure> {
+    txn::mark("read and plan");
     let result = txn::run(&fs.root, changes);
     fs.live.refresh_paths(touched);
+    txn::mark("refresh");
     result
 }
 

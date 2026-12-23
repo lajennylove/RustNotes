@@ -128,6 +128,7 @@ pub trait Handler: Send + Sync {
                 stdout.flush()?;
             }
         }
+        txn::wait_for_unlocks();
         Ok(())
     }
 }
@@ -261,6 +262,7 @@ impl Server {
                 if matches!(&r, Ok(ids) if !ids.is_empty()) {
                     v.live.rescan();
                 }
+                txn::prune_journal(&v.root);
                 (v.id.clone(), r)
             })
             .collect()
@@ -325,6 +327,13 @@ impl Server {
 
     /// Runs one tool and returns the MCP `tools/call` result.
     pub fn call_tool(&self, name: &str, arguments: &Value) -> Value {
+        txn::trace_begin();
+        let result = self.call_tool_untraced(name, arguments);
+        txn::trace_end(name);
+        result
+    }
+
+    fn call_tool_untraced(&self, name: &str, arguments: &Value) -> Value {
         let ctx = tools::Ctx {
             vaults: &self.vaults,
         };

@@ -28,6 +28,56 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+// ---------------------------------------------------------------------------
+// Timing (`RUSTNOTES_MCP_TRACE=1`): each step of a tool call on stderr, to
+// see where a slow file system (a network share) spends its time.
+
+type Steps = Option<(Instant, Instant, Vec<(&'static str, Duration)>)>;
+
+thread_local! {
+    static TRACE: std::cell::RefCell<Steps> = const { std::cell::RefCell::new(None) };
+}
+
+fn trace_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTNOTES_MCP_TRACE").is_some_and(|v| v != "0"))
+}
+
+/// Starts timing a tool call on this thread.
+pub(crate) fn trace_begin() {
+    if trace_on() {
+        let now = Instant::now();
+        TRACE.with(|t| *t.borrow_mut() = Some((now, now, Vec::new())));
+    }
+}
+
+/// Ends the current step, naming it.
+pub(crate) fn mark(step: &'static str) {
+    if trace_on() {
+        TRACE.with(|t| {
+            if let Some((_, last, steps)) = t.borrow_mut().as_mut() {
+                steps.push((step, last.elapsed()));
+                *last = Instant::now();
+            }
+        });
+    }
+}
+
+/// Prints the tool call's steps.
+pub(crate) fn trace_end(tool: &str) {
+    if let Some((start, _, steps)) = TRACE.with(|t| t.borrow_mut().take()) {
+        let list: Vec<String> = steps
+            .iter()
+            .map(|(s, d)| format!("{s} {}ms", d.as_millis()))
+            .collect();
+        eprintln!(
+            "rustnotes mcp: {tool} {}ms: {}",
+            start.elapsed().as_millis(),
+            list.join(", ")
+        );
+    }
+}
+
 pub const RECOVERY_DAYS: u64 = 30;
 pub const RECOVERY_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -179,6 +229,20 @@ fn mode_of(meta: &std::fs::Metadata) -> u32 {
 }
 
 fn inspect(path: &Path) -> std::io::Result<Current> {
+    // A file: one open for its size and contents. Folders (which do not open
+    // as files on Windows) and errors take the long way. Symlinks were
+    // refused by `check_no_symlinks` just before.
+    if let Ok(mut f) = std::fs::File::open(path)
+        && let Ok(m) = f.metadata()
+        && m.is_file()
+    {
+        let mut data = Vec::with_capacity(m.len() as usize);
+        std::io::Read::read_to_end(&mut f, &mut data)?;
+        return Ok(Current::File {
+            data,
+            mode: mode_of(&m),
+        });
+    }
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => Ok(Current::Dir { mode: mode_of(&m) }),
         Ok(m) => Ok(Current::File {
@@ -215,6 +279,36 @@ fn atomic_write(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    if replace {
+        // Plain std calls: on a network share each extra call is a round
+        // trip, and `tempfile` makes several more than this.
+        let tmp = dir.join(format!(".{base}.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let written = (|| {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let m = mode.map_or(0o644, |m| m & 0o7777);
+                f.set_permissions(std::fs::Permissions::from_mode(m))?;
+            }
+            drop(f);
+            std::fs::rename(&tmp, target)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        #[cfg(unix)]
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        return Ok(());
+    }
     let mut tmp = tempfile::Builder::new()
         .prefix(&format!(".{base}."))
         .suffix(".tmp")
@@ -230,16 +324,42 @@ fn atomic_write(
     }
     #[cfg(not(unix))]
     let _ = mode;
-    if replace {
-        tmp.persist(target).map_err(|e| e.error)?;
-    } else {
-        tmp.persist_noclobber(target).map_err(|e| e.error)?;
-    }
+    tmp.persist_noclobber(target).map_err(|e| e.error)?;
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+/// Writes a file that must not exist yet, flushed to disk before returning.
+/// For the journal's first files: nothing reads a journal entry before its
+/// manifest exists, and the vault is not touched before the manifest is
+/// written in full, so a torn file is never acted on. Saves the temporary
+/// file and rename of [`atomic_write`] (on a network share, about half the
+/// cost of a write).
+fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// Replaces a file's contents in place (one open, write, flush).
+fn overwrite(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    f.write_all(data)?;
+    f.set_len(data.len() as u64)?;
+    f.sync_all()
+}
+
+/// The first manifest of a transaction (see [`write_new`]). A torn one is
+/// skipped by recovery, which is right: nothing in the vault changed yet.
+fn write_new_manifest(tx_root: &Path, m: &Manifest) -> Result<(), ToolFailure> {
+    let body = serde_json::to_vec_pretty(m).expect("manifest serializes");
+    write_new(&tx_root.join("manifest.json"), &body).map_err(io_fail)
 }
 
 fn write_manifest(tx_root: &Path, m: &Manifest) -> Result<(), ToolFailure> {
@@ -360,6 +480,7 @@ pub fn recover_in_background(
         *gate.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
         gate.1.notify_all();
         done(result);
+        prune_journal(&vault_root);
     });
 }
 
@@ -387,10 +508,48 @@ struct WriteLock {
     stop: Arc<AtomicBool>,
 }
 
+/// Lock folders still being removed in the background.
+fn unlocking() -> &'static (Mutex<usize>, std::sync::Condvar) {
+    static PENDING: OnceLock<(Mutex<usize>, std::sync::Condvar)> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+/// Waits until released locks are gone from disk. Call before the process
+/// exits, so no lock is left behind for others to wait out.
+pub fn wait_for_unlocks() {
+    let (count, done) = unlocking();
+    let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
+    while *n > 0 {
+        n = done.wait(n).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 impl Drop for WriteLock {
+    /// The lock folder is removed on a thread: on a network share that takes
+    /// most of a second, and the caller's changes are already done. A writer
+    /// in this process that comes next waits for it like for any lock.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let dir = std::mem::take(&mut self.dir);
+        let (count, done) = unlocking();
+        *count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let fallback = dir.clone();
+        let remove = move || {
+            let _ = std::fs::remove_dir_all(&dir);
+            let (count, done) = unlocking();
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            done.notify_all();
+        };
+        if std::thread::Builder::new()
+            .name("mcp-unlock".into())
+            .spawn(remove)
+            .is_err()
+        {
+            // No thread: removed here instead.
+            let _ = std::fs::remove_dir_all(&fallback);
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            done.notify_all();
+        }
     }
 }
 
@@ -452,7 +611,6 @@ fn acquire_lock(
     stale_after: Duration,
 ) -> Result<WriteLock, ToolFailure> {
     let locks = state_root.join("locks");
-    std::fs::create_dir_all(&locks).map_err(io_fail)?;
     let dir = locks.join("write");
     let started = Instant::now();
     loop {
@@ -476,6 +634,11 @@ fn acquire_lock(
                     }
                 });
                 return Ok(WriteLock { dir, stop });
+            }
+            // The folders are made on first use, not checked before every
+            // write: each check is a round trip on a network share.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !locks.is_dir() => {
+                std::fs::create_dir_all(&locks).map_err(io_fail)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 if lock_is_stale(&dir, stale_after) {
@@ -570,11 +733,13 @@ fn run_with(
     let state_root = vault_root.join(INTERNAL_DIRECTORY);
     let in_process = process_lock(vault_root);
     let _guard = in_process.lock().unwrap_or_else(|e| e.into_inner());
-    for d in ["transactions", "trash", "locks"] {
-        std::fs::create_dir_all(state_root.join(d)).map_err(io_fail)?;
-    }
-    let _lock = acquire_lock(&state_root, timeout, stale_after)?;
-    execute(vault_root, &state_root, changes)
+    mark("wait");
+    let lock = acquire_lock(&state_root, timeout, stale_after)?;
+    mark("lock");
+    let result = execute(vault_root, &state_root, changes);
+    drop(lock);
+    mark("unlock");
+    result
 }
 
 fn execute(
@@ -584,10 +749,17 @@ fn execute(
 ) -> Result<String, ToolFailure> {
     let id = uuid::Uuid::new_v4().to_string();
     let tx_root = state_root.join("transactions").join(&id);
-    std::fs::create_dir(&tx_root).map_err(io_fail)?;
+    if let Err(e) = std::fs::create_dir(&tx_root) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(io_fail(e));
+        }
+        std::fs::create_dir_all(&tx_root).map_err(io_fail)?;
+    }
+    mark("journal folder");
 
-    let prepared = prepare(vault_root, &tx_root, &changes);
-    let snapshots = match prepared {
+    let prepared = prepare(vault_root, &changes);
+    mark("check");
+    let (snapshots, copies) = match prepared {
         Ok(s) => s,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tx_root);
@@ -607,10 +779,28 @@ fn execute(
     for s in &mut manifest.snapshots {
         s.phase = "applying".into();
     }
-    if let Err(e) = write_manifest(&tx_root, &manifest) {
+    // The snapshots and the manifest are written side by side (each costs
+    // round trips on a network share). Safe in any order: recovery reads a
+    // snapshot only for a file that was changed, and nothing is changed
+    // until both are written.
+    let written = std::thread::scope(|scope| {
+        let copies = scope.spawn(|| {
+            copies
+                .iter()
+                .try_for_each(|(name, data)| write_new(&tx_root.join(name), data))
+                .map_err(io_fail)
+        });
+        let manifest = write_new_manifest(&tx_root, &manifest);
+        let copies = copies
+            .join()
+            .unwrap_or_else(|_| Err(ToolFailure::new("TRANSACTION_FAILED", "Snapshot failed.")));
+        manifest.and(copies)
+    });
+    if let Err(e) = written {
         let _ = std::fs::remove_dir_all(&tx_root);
         return Err(e);
     }
+    mark("snapshot and manifest");
 
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     // Entries before `started` began writing (the last of them may be partly
@@ -618,12 +808,13 @@ fn execute(
     let mut started = 0;
     let applied = (|| -> Result<(), ToolFailure> {
         for (change, snap) in changes.iter().zip(manifest.snapshots.iter_mut()) {
-            verify(vault_root, change.path(), snap)?;
+            verify(change.path(), snap)?;
             started += 1;
             apply(vault_root, change, snap, &mut created_dirs)?;
         }
         Ok(())
     })();
+    mark("verify and write");
     if applied.is_err() {
         for s in manifest.snapshots.iter_mut().skip(started) {
             s.phase = "pending".into();
@@ -645,8 +836,13 @@ fn execute(
             }
             manifest.state = "committed".into();
             manifest.completed_at = Some(iso_now());
-            // The changes are in place; a failure to record that is not a failed edit.
-            let _ = write_manifest(&tx_root, &manifest);
+            // The changes are in place; a failure to record that is not a
+            // failed edit. Overwritten in place: a torn `committed` manifest
+            // is skipped by recovery, which is right, since every change is
+            // already applied.
+            let body = serde_json::to_vec_pretty(&manifest).expect("manifest serializes");
+            let _ = overwrite(&tx_root.join("manifest.json"), &body);
+            mark("manifest committed");
             Ok(id)
         }
         Err(err) => {
@@ -680,14 +876,12 @@ fn execute(
     }
 }
 
-/// Validates every change and snapshots current contents. Nothing is modified.
-fn prepare(
-    vault_root: &Path,
-    tx_root: &Path,
-    changes: &[Change],
-) -> Result<Vec<Snapshot>, ToolFailure> {
+/// Validates every change and reads current contents: the journal entries
+/// and the snapshot files (name, bytes) to write. Nothing is modified.
+fn prepare(vault_root: &Path, changes: &[Change]) -> Result<Prepared, ToolFailure> {
     let mut seen = HashSet::new();
     let mut snapshots = Vec::with_capacity(changes.len());
+    let mut copies = Vec::new();
     for (index, change) in changes.iter().enumerate() {
         let rel = check_managed(vault_root, change.path())?;
         check_no_symlinks(vault_root, &rel)?;
@@ -777,20 +971,23 @@ fn prepare(
             Current::Dir { mode } => snap.mode = Some(mode),
             Current::File { data, mode } => {
                 let name = format!("{index}.bin");
-                atomic_write(&tx_root.join(&name), &data, true, Some(0o600)).map_err(io_fail)?;
                 snap.mode = Some(mode);
                 snap.etag = Some(sha256(&data));
-                snap.snapshot = Some(name);
+                snap.snapshot = Some(name.clone());
+                copies.push((name, data));
             }
         }
         snapshots.push(snap);
     }
-    Ok(snapshots)
+    Ok((snapshots, copies))
 }
 
+/// Journal entries and snapshot files (name, bytes).
+type Prepared = (Vec<Snapshot>, Vec<(String, Vec<u8>)>);
+
 /// Re-checks one path against its snapshot just before it is changed.
-fn verify(vault_root: &Path, path: &Path, snap: &Snapshot) -> Result<(), ToolFailure> {
-    check_no_symlinks(vault_root, &snap.path)?;
+/// Symlinks are checked by `apply`, right after this.
+fn verify(path: &Path, snap: &Snapshot) -> Result<(), ToolFailure> {
     let concurrent = |msg: &str| ToolFailure::new("REVISION_CONFLICT", msg).retryable();
     if snap.entry_type == "directory" {
         let is_dir = path.is_dir();
@@ -836,19 +1033,22 @@ fn apply(
             snap.committed_etag = None;
         }
         Change::Write { data, .. } => {
-            let mut missing = Vec::new();
-            let mut dir = path.parent();
-            while let Some(d) = dir {
-                if d.exists() {
-                    break;
+            // A file that existed a moment ago has its folder.
+            if !snap.existed {
+                let mut missing = Vec::new();
+                let mut dir = path.parent();
+                while let Some(d) = dir {
+                    if d.exists() {
+                        break;
+                    }
+                    missing.push(d.to_path_buf());
+                    dir = d.parent();
                 }
-                missing.push(d.to_path_buf());
-                dir = d.parent();
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(io_fail)?;
+                }
+                created_dirs.extend(missing.into_iter().rev());
             }
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(io_fail)?;
-            }
-            created_dirs.extend(missing.into_iter().rev());
             check_no_symlinks(vault_root, &snap.path)?;
             atomic_write(path, data, snap.existed, snap.mode).map_err(io_fail)?;
             snap.committed_etag = Some(sha256(data));
@@ -946,8 +1146,8 @@ fn restore_changed(
 // Startup recovery, pruning, and undo
 
 /// Rolls back transactions a crash left half-done (by this program or by
-/// obsidian-mcp), then prunes old journal entries. Returns the ids rolled back.
-/// Does nothing if the vault has no journal.
+/// obsidian-mcp). Returns the ids rolled back. Does nothing if the vault has
+/// no journal. Old entries are pruned separately ([`prune_journal`]).
 pub fn recover_incomplete(vault_root: &Path) -> Result<Vec<String>, ToolFailure> {
     let state_root = vault_root.join(INTERNAL_DIRECTORY);
     let tx_dir = state_root.join("transactions");
@@ -972,7 +1172,6 @@ pub fn recover_incomplete(vault_root: &Path) -> Result<Vec<String>, ToolFailure>
         write_manifest(&root, &m)?;
         recovered.push(m.id);
     }
-    prune(&tx_dir, RECOVERY_DAYS, RECOVERY_MAX_BYTES);
     Ok(recovered)
 }
 
@@ -992,6 +1191,15 @@ fn dir_size(dir: &Path) -> u64 {
 
 /// Removes finished journal entries older than `days`, then the oldest ones
 /// until the journal is under `max_bytes`.
+/// Removes finished journal entries older than the recovery window, then the
+/// oldest ones over the size cap. Needs no lock: it only removes entries
+/// with a completion time, which no writer touches again. On a network share
+/// it reads every entry, so it runs after writes are allowed, not before.
+pub fn prune_journal(vault_root: &Path) {
+    let tx_dir = vault_root.join(INTERNAL_DIRECTORY).join("transactions");
+    prune(&tx_dir, RECOVERY_DAYS, RECOVERY_MAX_BYTES);
+}
+
 fn prune(tx_dir: &Path, days: u64, max_bytes: u64) {
     let Ok(items) = std::fs::read_dir(tx_dir) else {
         return;
@@ -1156,6 +1364,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "A");
         // A failed preparation leaves no journal entry behind.
         assert!(list(&root).is_empty());
+        wait_for_unlocks();
         assert!(!root.join(".obsidian-mcp/locks/write").exists());
     }
 
@@ -1328,6 +1537,7 @@ mod tests {
             Duration::ZERO,
         )
         .unwrap();
+        wait_for_unlocks();
         assert!(!lock.exists());
     }
 
