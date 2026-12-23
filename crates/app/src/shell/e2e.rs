@@ -676,4 +676,47 @@ fn csv_tables_move_and_edit_like_a_spreadsheet(cx: &mut TestAppContext) {
     assert_eq!(h.csv_editing(), None);
     assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,3\n4,5,6\n");
     assert_eq!(h.csv_selected(), Some((1, 2)));
+
+    // Typing a character starts an edit that replaces the cell, once.
+    h.keys("7");
+    assert_eq!(h.csv_editing(), Some((1, 2)));
+    h.type_text("8");
+    h.keys("enter");
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,78\n4,5,6\n");
+    assert_eq!(h.csv_selected(), Some((2, 2)));
+    // Shifted characters too; Esc puts the old value back.
+    h.keys("shift-x");
+    assert_eq!(h.csv_editing(), Some((2, 2)));
+    h.keys("escape");
+    assert_eq!(h.csv_on_disk(), "a,b,c\n1,21,78\n4,5,6\n");
+}
+
+#[gpui::test]
+fn csv_moves_scroll_the_cell_into_view(cx: &mut TestAppContext) {
+    let mut h = Harness::new("note", cx);
+    // 30 wide columns: far wider than the test window.
+    let header: Vec<String> = (0..30)
+        .map(|i| format!("column number {i:02} wide"))
+        .collect();
+    let row: Vec<String> = (0..30)
+        .map(|i| format!("value {i:02} that is wide"))
+        .collect();
+    h.open_csv(&format!("{}\n{}\n", header.join(","), row.join(",")));
+    h.shell.update_in(&mut h.cx, |s, window, cx| {
+        s.csv_click(CSV, (1, 0), window, cx)
+    });
+    h.cx.run_until_parked();
+    let offset = |h: &mut Harness| h.cx.read(|cx| h.shell.read(cx).csv_scroll_x(CSV));
+    assert_eq!(offset(&mut h), 0.0);
+    for _ in 0..29 {
+        h.keys("right");
+    }
+    assert_eq!(h.csv_selected(), Some((1, 29)));
+    let far = offset(&mut h);
+    assert!(far > 0.0, "the table scrolled right ({far})");
+    for _ in 0..29 {
+        h.keys("left");
+    }
+    assert_eq!(h.csv_selected(), Some((1, 0)));
+    assert_eq!(offset(&mut h), 0.0);
 }

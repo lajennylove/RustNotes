@@ -1,7 +1,8 @@
 //! `.csv` and `.tsv` files open in a table tab: the first row is drawn as
 //! the header, a click selects a cell and gives the table the keyboard. Like
-//! a spreadsheet: arrow keys move, Tab/Shift+Tab move right/left, Enter (or a
-//! double-click) edits the cell; while editing, Enter keeps the edit
+//! a spreadsheet: arrow keys move (the table scrolls to keep the cell in
+//! view), Tab/Shift+Tab move right/left, Enter (or a double-click) edits the
+//! cell and typing a character starts an edit that replaces it; while editing, Enter keeps the edit
 //! and moves down, Tab keeps it and moves sideways, Esc drops it, and
 //! leaving the cell keeps it. The toolbar adds or removes rows and columns. Every change is written at once with
 //! `if_match` through `app_core::csv`, which rewrites only the bytes that
@@ -12,8 +13,8 @@ use app_core::csv::{self, Table};
 use gpui::App;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, ScrollHandle, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, point,
     prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
@@ -60,6 +61,22 @@ pub(super) struct CsvDoc {
     scroll: UniformListScrollHandle,
     /// The table's keyboard focus (made on first draw).
     focus: Option<FocusHandle>,
+    /// The table's sideways scroll (rows scroll in `scroll`).
+    hscroll: ScrollHandle,
+}
+
+/// The sideways scroll offset (≥ 0) that shows the cell from `left` to
+/// `right` in a view `view` wide now scrolled to `shown`; `shown` itself if
+/// the cell is already in view. The first column brings the row numbers back.
+fn reveal(shown: f32, view: f32, left: f32, right: f32, first: bool) -> f32 {
+    if first || left < shown {
+        if first { 0.0 } else { left }
+    } else if right > shown + view {
+        // Wider than the view: show its start.
+        (right - view).min(left)
+    } else {
+        shown
+    }
 }
 
 /// The cell a key moves the selection to, if it is a move: arrows, Tab and
@@ -140,6 +157,7 @@ impl CsvDoc {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             focus: None,
+            hscroll: ScrollHandle::new(),
         };
         doc.set_text(path, text);
         Ok(doc)
@@ -257,6 +275,7 @@ impl Shell {
         path: &str,
         row: usize,
         column: usize,
+        replace: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -265,7 +284,8 @@ impl Shell {
             return;
         };
         doc.selected = Some((row, column));
-        let value = doc.table.value(row, column).to_string();
+        // Typing into a selected cell replaces it, like a spreadsheet.
+        let value = replace.unwrap_or_else(|| doc.table.value(row, column).to_string());
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(value, window, cx);
@@ -319,6 +339,14 @@ impl Shell {
         self.csvs.get(path).and_then(|d| d.selected)
     }
 
+    /// How far the table is scrolled sideways (tests).
+    #[cfg(test)]
+    pub(super) fn csv_scroll_x(&self, path: &str) -> f32 {
+        self.csvs
+            .get(path)
+            .map_or(0.0, |d| -d.hscroll.offset().x.as_f32())
+    }
+
     /// The cell being edited, as `(path, row, column)` (tests).
     #[cfg(test)]
     pub(super) fn csv_editing(&self) -> Option<(String, usize, usize)> {
@@ -369,6 +397,18 @@ impl Shell {
         };
         doc.selected = Some(to);
         doc.scroll.scroll_to_item(to.0, ScrollStrategy::Nearest);
+        // Columns scroll in their own container: keep the cell in view.
+        let view = doc.hscroll.bounds().size.width.as_f32();
+        if view > 0.0 && to.1 < doc.widths.len() {
+            let left = GUTTER + doc.widths[..to.1].iter().sum::<f32>();
+            let right = left + doc.widths[to.1];
+            let offset = doc.hscroll.offset();
+            let shown = -offset.x.as_f32();
+            let next = reveal(shown, view, left, right, to.1 == 0);
+            if next != shown {
+                doc.hscroll.set_offset(point(px(-next), offset.y));
+            }
+        }
         self.csv_focus(path, window, cx);
         cx.notify();
         true
@@ -393,7 +433,9 @@ impl Shell {
     ) {
         let key = e.keystroke.key.as_str();
         let m = &e.keystroke.modifiers;
-        if m.control || m.platform || m.alt || m.function {
+        // Ctrl+Alt is AltGr on Windows, which types characters such as @.
+        let alt_gr = m.control && m.alt;
+        if m.platform || m.function || ((m.control || m.alt) && !alt_gr) {
             return;
         }
         if self.csv_edit.as_ref().is_some_and(|ed| ed.path == path) {
@@ -407,14 +449,27 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        let handled = match key {
-            "enter" => match self.csvs.get(path).and_then(|d| d.selected) {
-                Some((r, c)) => {
-                    self.csv_start_edit(path, r, c, window, cx);
-                    true
-                }
-                None => self.csv_select_moved(path, "up", false, window, cx),
-            },
+        let selected = self.csvs.get(path).and_then(|d| d.selected);
+        // A typed character (not Enter, Tab and the like) starts an edit
+        // that replaces the cell. The key press is handled here, so the
+        // platform does not also send the character as text input.
+        let typed = e
+            .keystroke
+            .key_char
+            .as_deref()
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+        let handled = match (key, selected, typed) {
+            ("enter", Some((r, c)), _) => {
+                self.csv_start_edit(path, r, c, None, window, cx);
+                true
+            }
+            ("enter", None, _) => self.csv_select_moved(path, "up", false, window, cx),
+            (_, Some((r, c)), Some(text)) => {
+                let text = text.to_string();
+                self.csv_start_edit(path, r, c, Some(text), window, cx);
+                true
+            }
+            _ if alt_gr => false,
             _ => self.csv_select_moved(path, key, m.shift, window, cx),
         };
         if handled {
@@ -516,6 +571,7 @@ impl Shell {
         let table = doc.table.clone();
         let widths = doc.widths.clone();
         let scroll = doc.scroll.clone();
+        let hscroll = doc.hscroll.clone();
         let total: f32 = GUTTER + widths.iter().sum::<f32>() + 16.0;
         let toolbar = self.csv_toolbar(path, cx);
         let list_path = path.to_string();
@@ -543,6 +599,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_x_scroll()
+                    .track_scroll(&hscroll)
                     .track_focus(&focus)
                     .key_context(CONTEXT)
                     .on_key_down(cx.listener({
@@ -642,7 +699,7 @@ impl Shell {
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                                 if e.click_count >= 2 {
-                                    this.csv_start_edit(&p, r, c, window, cx);
+                                    this.csv_start_edit(&p, r, c, None, window, cx);
                                 } else {
                                     this.csv_finish_edit(true, cx);
                                     if let Some(doc) = this.csvs.get_mut(&p) {
@@ -757,7 +814,21 @@ pub(super) fn preview_for_editor(
 
 #[cfg(test)]
 mod tests {
-    use super::moved;
+    use super::{moved, reveal};
+
+    #[test]
+    fn the_selected_cell_is_scrolled_into_view() {
+        // A 300 px view scrolled to 0.
+        assert_eq!(reveal(0.0, 300.0, 100.0, 200.0, false), 0.0);
+        // Past the right edge: its right edge lines up with the view's.
+        assert_eq!(reveal(0.0, 300.0, 250.0, 400.0, false), 100.0);
+        // Left of the view: its left edge lines up.
+        assert_eq!(reveal(200.0, 300.0, 120.0, 220.0, false), 120.0);
+        // The first column shows the row numbers too.
+        assert_eq!(reveal(200.0, 300.0, 48.0, 120.0, true), 0.0);
+        // Wider than the view: its start shows.
+        assert_eq!(reveal(0.0, 100.0, 50.0, 400.0, false), 50.0);
+    }
 
     #[test]
     fn keys_move_like_a_spreadsheet() {
