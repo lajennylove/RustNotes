@@ -747,7 +747,7 @@ impl Shell {
         let paths: Vec<String> = self.docs.keys().cloned().collect();
         let mut changed = false;
         for path in &paths {
-            self.autosave_in_background(path, cx);
+            self.save_in_background(path, false, cx);
         }
         // File times are read off the UI thread: on a network share each
         // look can take a tenth of a second or more.
@@ -802,14 +802,24 @@ impl Shell {
     /// Autosaves `path` on the background executor if due: the editor
     /// keeps taking keys while a network share writes. Edits made meanwhile
     /// stay unsaved and are saved by a later tick.
-    fn autosave_in_background(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// Saves `path` on the background executor: autosave once typing has
+    /// stopped, or at once when `now` (Save). The UI thread never waits on
+    /// the disk, which on a network share can stall for minutes. A Save
+    /// while a save is running makes the next tick save again.
+    fn save_in_background(&mut self, path: &str, now: bool, cx: &mut Context<Self>) {
         let Some(open) = self.docs.get_mut(path) else {
             return;
         };
+        if open.saving {
+            if now && open.doc.is_dirty() {
+                open.last_edit = Instant::now().checked_sub(AUTOSAVE_AFTER);
+            }
+            return;
+        }
         let due = open
             .last_edit
             .is_some_and(|t| t.elapsed() >= AUTOSAVE_AFTER);
-        if !due || open.saving {
+        if !(due || now && open.doc.is_dirty()) {
             return;
         }
         open.saving = true;
@@ -1042,7 +1052,7 @@ impl Shell {
             "command-palette:open" => self.show_overlay(Overlay::Palette, window, cx),
             "editor:save-file" => {
                 if let Some(p) = self.workspace.active_path().map(str::to_string) {
-                    self.save(&p);
+                    self.save_in_background(&p, true, cx);
                 }
             }
             "file-explorer:new-file" => {
