@@ -299,6 +299,16 @@ pub const COMMANDS: &[Command] = &[
         default_keys: &[],
     },
     Command {
+        id: "workspace:export-pdf",
+        name: "Export to PDF…",
+        default_keys: &[],
+    },
+    Command {
+        id: "rustnotes:export-html",
+        name: "Export to HTML…",
+        default_keys: &[],
+    },
+    Command {
         id: "rustnotes:about",
         name: "Help: About RustNotes",
         default_keys: &[],

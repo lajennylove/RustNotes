@@ -250,6 +250,18 @@ impl Shell {
     }
 
     pub(super) fn render_reading(&self, path: &str, text: &str) -> Reading {
+        let mark = super::theme::mark_css();
+        self.render_reading_with(path, text, Some(&mark))
+    }
+
+    /// The reading view's Markdown, with `==highlights==` in `mark` (a CSS
+    /// colour) or plain `<mark>` tags.
+    pub(super) fn render_reading_with(
+        &self,
+        path: &str,
+        text: &str,
+        mark: Option<&str>,
+    ) -> Reading {
         let table = resolve::LinkTable::new(self.live.files().into_iter().map(|f| f.rel));
         let vault = self.vault.clone();
         // Embedded notes: the open (maybe unsaved) text, else the file.
@@ -266,7 +278,6 @@ impl Shell {
                     .and_then(|abs| std::fs::read_to_string(abs).ok())
             })
         };
-        let mark = super::theme::mark_css();
         let base =
             |yaml: &str, view: Option<&str>, source: &str| self.base_markdown(yaml, view, source);
         let dataview =
@@ -275,7 +286,7 @@ impl Shell {
         let cx = reading::Context {
             table: &table,
             load: &load,
-            mark: Some(&mark),
+            mark,
             base: Some(&base),
             dataview: Some(&dataview),
             tasks: Some(&tasks),

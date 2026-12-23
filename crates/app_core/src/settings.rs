@@ -119,6 +119,15 @@ impl Settings {
         self.data.get("readingProperties").and_then(Value::as_str) != Some("hidden")
     }
 
+    /// Whether exported PDFs use A4 pages (`"pdfPaper": "a4"`) rather than
+    /// US Letter.
+    pub fn pdf_a4(&self) -> bool {
+        self.data
+            .get("pdfPaper")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.eq_ignore_ascii_case("a4"))
+    }
+
     pub fn set_show_properties(&mut self, show: bool) {
         self.data.insert(
             "readingProperties".into(),

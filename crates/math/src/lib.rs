@@ -177,7 +177,9 @@ fn typst_string(s: &str) -> String {
 
 const PRELUDE: &str = include_str!("../assets/mitex/prelude.typ");
 const STANDARD: &str = include_str!("../assets/mitex/standard.typ");
-const FONTS: [&[u8]; 2] = [
+/// The bundled fonts (Libertinus Math and Serif, SIL OFL 1.1), for other
+/// crates that typeset with Typst.
+pub const FONTS: [&[u8]; 2] = [
     include_bytes!("../assets/fonts/LibertinusMath-Regular.otf"),
     include_bytes!("../assets/fonts/LibertinusSerif-Regular.otf"),
 ];

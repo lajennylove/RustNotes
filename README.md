@@ -115,9 +115,10 @@ crates/
   plugins/    WebAssembly plugin host (ABI in docs/PLUGINS.md)
   update/     auto-update: release feed, signature check, download, install
   import/     importers: Notion's Markdown & CSV export to a vault
+  export/     notes to PDF (through Typst) and self-contained HTML
   app_core/   UI-independent app logic: documents, workspace, settings, Live Preview, reading view…
   app/        the GPUI desktop app (rustnotes-app)
-  cli/        the rustnotes CLI: index, search, mcp, recovery, import
+  cli/        the rustnotes CLI: index, search, mcp, recovery, import, export
   devtools/   synthetic vault generator, benchmarks, icon generator
 tests/fixtures/vaults/   sample vaults used by the tests
 third_party/             patched copies of upstream crates (see each NOTICE.md)
@@ -147,6 +148,7 @@ when you change how something works.
    cargo run -p rustnotes-cli -- index path/to/a/vault
    cargo run -p rustnotes-cli -- mcp --vault notes=/absolute/path/to/vault
    cargo run -p rustnotes-cli -- import notion Export.zip path/to/vault
+   cargo run -p rustnotes-cli -- export path/to/vault Note.md Note.pdf
    ```
 
 Without a vault path, the app reopens the last vault or shows the vault

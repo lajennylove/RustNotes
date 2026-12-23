@@ -1,0 +1,26 @@
+[package]
+name = "export"
+description = "Notes to self-contained HTML files and to PDF (through Typst)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+# System fonts for PDFs (MIT; already in Typst's tree).
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
+# Image sizes, and formats Typst cannot read turned into PNG.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+math.workspace = true
+diagram.workspace = true
+# CommonMark + GFM parser (MIT; already in merman's tree).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+pulldown-cmark-escape = "0.11"
+# Typst lays out and writes the PDF (Apache-2.0).
+typst = "=0.15.1"
+typst-layout = "=0.15.1"
+typst-pdf = "=0.15.1"
+
+[lints]
+workspace = true

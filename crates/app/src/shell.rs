@@ -12,6 +12,7 @@ mod csvview;
 mod drag;
 #[cfg(test)]
 mod e2e;
+mod export;
 mod extensions;
 mod files;
 mod graphview;
@@ -1183,6 +1184,8 @@ impl Shell {
             "rustnotes:toggle-properties" => self.toggle_properties(cx),
             "rustnotes:about" => self.open_settings(shortcuts::Page::About, window, cx),
             "rustnotes:import-notion" => self.import_notion(window, cx),
+            "workspace:export-pdf" => self.export_note(true, window, cx),
+            "rustnotes:export-html" => self.export_note(false, window, cx),
             "rustnotes:open-extensions" => {
                 self.open_settings(shortcuts::Page::Extensions, window, cx)
             }

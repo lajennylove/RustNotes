@@ -18,6 +18,7 @@ bases.workspace = true
 dql.workspace = true
 plugins.workspace = true
 import.workspace = true
+export.workspace = true
 graph.workspace = true
 # Every tree-sitter grammar gpui-component offers, so code blocks are
 # coloured in the reading view and Live Preview (all MIT or Apache-2.0;

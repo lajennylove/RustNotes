@@ -143,6 +143,12 @@ and download the zip (Notion may email the link). Then either:
 It only creates new files. Page ids are removed from names, links become
 wikilinks, database rows get typed properties and each database a `.base`.
 
+## Exporting notes
+
+☰ ▸ File ▸ "Export to PDF…" / "Export to HTML…" in the app, or from a
+terminal: `CMD export [--a4] <vault folder> <note.md> <out.pdf|out.html>`
+(the note as the reading view shows it; Letter pages unless `--a4`).
+
 ## Verify
 
 Restart the harness (most load MCP servers only at start), then call

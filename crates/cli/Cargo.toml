@@ -11,6 +11,9 @@ name = "rustnotes"
 path = "src/main.rs"
 
 [dependencies]
+app_core.workspace = true
+export.workspace = true
+resolve.workspace = true
 rayon.workspace = true
 search.workspace = true
 serde_json = { workspace = true }

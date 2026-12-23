@@ -14,6 +14,9 @@
 //! - `rustnotes import notion <export.zip> <vault-folder>`: Notion's
 //!   "Markdown & CSV" export into a vault (a new `Notion` folder, or the root
 //!   of an empty vault; a folder that is not a vault yet becomes one).
+//! - `rustnotes export [--a4] <vault> <note> <out.pdf|out.html>`: a note as
+//!   the reading view shows it (embeds and callouts; no Dataview/Bases
+//!   results), as a PDF or a self-contained HTML file.
 //! - `rustnotes recovery list --vault ...` / `recovery restore --vault ... --id <id>`:
 //!   the transaction journal in `.obsidian-mcp/transactions` (shared with obsidian-mcp).
 
@@ -26,6 +29,7 @@ const USAGE: &str = "usage:
   rustnotes mcp --vault <id>=<absolute-path> [--vault ...] [--http <host:port>]
   rustnotes search [--match-case] <path-to-vault> <query>
   rustnotes import notion <export.zip> <path-to-vault>
+  rustnotes export [--a4] <path-to-vault> <note.md> <out.pdf|out.html>
   rustnotes recovery list --vault <id>=<absolute-path> [...]
   rustnotes recovery restore --vault <id>=<absolute-path> --id <transaction-id>";
 
@@ -38,6 +42,10 @@ fn main() -> ExitCode {
         Some("recovery") => recovery(&args[1..]),
         Some("import") if args.len() == 4 && args[1] == "notion" => {
             import_notion(&args[2], &args[3])
+        }
+        Some("export") if args.len() == 4 => export_note(&args[1], &args[2], &args[3], false),
+        Some("export") if args.len() == 5 && args[1] == "--a4" => {
+            export_note(&args[2], &args[3], &args[4], true)
         }
         Some("search") if args.len() == 3 => search_cmd(&args[1], &args[2], false),
         Some("search") if args.len() == 4 && args[1] == "--match-case" => {
@@ -55,6 +63,60 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn export_note(
+    folder: &str,
+    note: &str,
+    out: &str,
+    a4: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let vault = vault::Vault::open(folder)?;
+    let note = note.replace('\\', "/");
+    let text = String::from_utf8(vault.read(&note)?.bytes)?;
+    let table = resolve::LinkTable::new(vault.files());
+    let load_text = |p: &str| {
+        vault
+            .resolve(p)
+            .ok()
+            .and_then(|a| std::fs::read_to_string(a).ok())
+    };
+    let cx = app_core::reading::Context {
+        table: &table,
+        load: &load_text,
+        mark: None,
+        base: None,
+        dataview: None,
+        tasks: None,
+    };
+    let reading = app_core::reading::render(&text, &note, &cx);
+    let properties: Vec<(String, String)> = reading
+        .properties
+        .iter()
+        .map(|p| (p.key.clone(), p.values.join(", ")))
+        .collect();
+    let name = resolve::basename(&note);
+    let title = name.strip_suffix(".md").unwrap_or(name);
+    let load = |p: &str| vault.resolve(p).ok().and_then(|a| std::fs::read(a).ok());
+    let input = export::Note {
+        title: Some(title),
+        properties: &properties,
+        markdown: &reading.markdown,
+        load: &load,
+    };
+    let bytes = if out.to_lowercase().ends_with(".pdf") {
+        let paper = if a4 {
+            export::Paper::A4
+        } else {
+            export::Paper::Letter
+        };
+        export::pdf(&input, paper)?
+    } else {
+        export::html(&input).into_bytes()
+    };
+    std::fs::write(out, bytes)?;
+    println!("Exported {note} to {out}");
+    Ok(())
 }
 
 fn import_notion(zip: &str, folder: &str) -> Result<(), Box<dyn std::error::Error>> {

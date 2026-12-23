@@ -84,7 +84,7 @@ pub fn install_crash_hook() {
     };
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !math::catching() && !diagram::catching() {
+        if !math::catching() && !diagram::catching() && !export::catching() {
             let _ = crash::write(&dir, &report_for(info));
         }
         previous(info);
