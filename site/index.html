@@ -345,10 +345,11 @@
     <div class="eyebrow">Download</div>
     <h2>Get RustNotes.</h2>
     <p class="intro">Free and open source. Installers for every platform are on the <a href="https://github.com/lajennylove/RustNotes/releases/latest">latest release</a>, and RustNotes keeps itself up to date after that.</p>
+    <p class="release-info" id="release-info" hidden></p>
     <div class="downloads">
-      <div class="download"><h3>Windows</h3><p>An MSI installer for Windows 10 and 11 (64-bit).</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .msi</a></div>
-      <div class="download"><h3>macOS</h3><p>One disk image for Apple silicon and Intel Macs. Drag RustNotes to Applications.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .dmg</a></div>
-      <div class="download"><h3>Linux</h3><p>An AppImage that runs anywhere, or a <code>.deb</code> for Debian and Ubuntu.</p><a class="btn primary" href="https://github.com/lajennylove/RustNotes/releases/latest">Download for Linux</a></div>
+      <div class="download"><h3>Windows</h3><p>An MSI installer for Windows 10 and 11 (64-bit).</p><a class="btn primary" data-asset="-x64.msi" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .msi</a></div>
+      <div class="download"><h3>macOS</h3><p>One disk image for Apple silicon and Intel Macs. Drag RustNotes to Applications. Not notarized yet: if macOS blocks the first launch, choose Open Anyway in System Settings ▸ Privacy &amp; Security.</p><a class="btn primary" data-asset="-universal.dmg" href="https://github.com/lajennylove/RustNotes/releases/latest">Download .dmg</a></div>
+      <div class="download"><h3>Linux</h3><p>An AppImage that runs anywhere, or a <code>.deb</code> for Debian and Ubuntu.</p><div class="download-links"><a class="btn primary" data-asset="-x86_64.AppImage" href="https://github.com/lajennylove/RustNotes/releases/latest">AppImage</a><a class="btn" data-asset="_amd64.deb" href="https://github.com/lajennylove/RustNotes/releases/latest">.deb</a></div></div>
     </div>
     <div class="prompt"><span class="prompt-label">Want to work on RustNotes? Ask your agent</span><code>Read https://lajennylove.github.io/RustNotes/llms-dev.txt and set me up to work on RustNotes.</code><button class="copy" type="button" data-copy="Read https://lajennylove.github.io/RustNotes/llms-dev.txt and set me up to work on RustNotes.">Copy</button></div>
   </div>
@@ -376,6 +377,25 @@
       shot.alt = "RustNotes in the " + b.firstChild.textContent.trim() + " theme";
     });
   });
+
+  // Downloads: link each button straight to its file on the latest release.
+  // Without the GitHub API (offline, rate limit) they keep pointing at the release page.
+  fetch("https://api.github.com/repos/lajennylove/RustNotes/releases/latest")
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((release) => {
+      document.querySelectorAll("#download [data-asset]").forEach((a) => {
+        const asset = release.assets.find((x) => x.name.endsWith(a.dataset.asset));
+        if (asset) {
+          a.href = asset.browser_download_url;
+          a.title = asset.name + " (" + Math.round(asset.size / 1048576) + " MB)";
+        }
+      });
+      const info = document.getElementById("release-info");
+      const date = new Date(release.published_at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      info.textContent = "Latest version: " + release.tag_name.replace(/^v/, "") + ", released " + date + ".";
+      info.hidden = false;
+    })
+    .catch(() => {});
 
   // Agent prompts: copy the text.
   document.querySelectorAll(".prompt .copy").forEach((b) => {

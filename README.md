@@ -22,6 +22,19 @@
 This README is for people who want to build or work on RustNotes. For what
 the app does, with screenshots, see the [product page](https://lajennylove.github.io/RustNotes/).
 
+## Download
+
+Installers for every platform are on the
+[latest release](https://github.com/lajennylove/RustNotes/releases/latest); after that the app updates itself.
+
+| System | File |
+|---|---|
+| Windows 10/11 (64-bit) | `RustNotes-<version>-x64.msi` |
+| macOS (Apple silicon and Intel) | `RustNotes-<version>-universal.dmg`: drag RustNotes to Applications. It is not notarized yet: if macOS blocks the first launch, choose Open Anyway in System Settings ▸ Privacy & Security. |
+| Linux (x86_64) | `RustNotes-<version>-x86_64.AppImage`, or `rustnotes_<version>_amd64.deb` for Debian and Ubuntu (includes the `rustnotes` command-line tool and MCP server) |
+
+The release's `latest.json` lists a SHA-256 for each file.
+
 ## Set up with your AI agent
 
 Paste one of these into Claude Code, OpenCode, Codex, Cursor or any other
