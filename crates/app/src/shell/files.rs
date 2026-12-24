@@ -193,6 +193,62 @@ impl Shell {
         }
     }
 
+    /// Runs a server tool on the background executor, then `done` on the UI
+    /// thread. Journaled writes take seconds on a network share, so the
+    /// window must not wait for them. One file action at a time; autosaves
+    /// wait meanwhile (a note may be moving).
+    fn tool_in_background(
+        &mut self,
+        doing: String,
+        call: impl FnOnce(&mcp::Server, &Value) -> Value + Send + 'static,
+        mut args: Value,
+        done: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_action {
+            self.status = Some("Another file action is still running.".into());
+            cx.notify();
+            return;
+        }
+        let Some(server) = self.server.clone() else {
+            self.status =
+                Some("File actions need an Obsidian vault (a folder with .obsidian).".into());
+            cx.notify();
+            return;
+        };
+        self.file_action = true;
+        self.status = Some(doing.into());
+        cx.notify();
+        args["vault"] = json!(VAULT_ID);
+        let task = cx.background_spawn(async move {
+            let out = call(&server, &args);
+            if out["structuredContent"]["ok"] == json!(true) {
+                Ok(out["structuredContent"]["data"].clone())
+            } else {
+                Err(out["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("The action failed.")
+                    .to_string())
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |s, window, cx| {
+                s.file_action = false;
+                match result {
+                    Ok(data) => done(s, Ok(data), window, cx),
+                    Err(e) => {
+                        s.status = Some(e.into());
+                        done(s, Err(String::new()), window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn move_file(
         &mut self,
         from: &str,
@@ -202,7 +258,7 @@ impl Shell {
     ) {
         let to = to.trim().trim_matches('/');
         if !is_note(from) {
-            self.move_attachment(from, to, cx);
+            self.move_attachment(from, to, window, cx);
             return;
         }
         let to = if is_note(to) {
@@ -217,26 +273,28 @@ impl Shell {
             cx.notify();
             return;
         }
-        match self.run_tool(
+        let from = from.to_string();
+        self.tool_in_background(
+            format!("Moving {from}…"),
             |server, args| server.move_note_for_app(args),
             json!({ "source": from, "destination": to, "update_links": true }),
-        ) {
-            Ok(data) => {
+            move |this, result, window, cx| {
+                let Ok(data) = result else { return };
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
-                self.workspace.rename(from, &to);
-                self.bookmarks_moved(from, &to);
-                if let Some(store) = &self.recovery {
-                    let _ = store.rename(from, &to);
+                this.workspace.rename(&from, &to);
+                this.bookmarks_moved(&from, &to);
+                if let Some(store) = &this.recovery {
+                    let _ = store.rename(&from, &to);
                 }
-                if let Some(mut open) = self.docs.remove(from) {
+                if let Some(mut open) = this.docs.remove(&from) {
                     open.doc.set_path(to.clone());
-                    self.docs.insert(to.clone(), open);
-                    self.recheck(&to, window, cx);
+                    this.docs.insert(to.clone(), open);
+                    this.recheck(&to, window, cx);
                 }
-                self.rebuild_tree();
-                self.reveal(&to);
-                self.status = Some(
+                this.rebuild_tree();
+                this.reveal(&to);
+                this.status = Some(
                     match updated {
                         0 => format!("Moved to {to}."),
                         1 => format!("Moved to {to}; updated links in 1 note."),
@@ -244,16 +302,22 @@ impl Shell {
                     }
                     .into(),
                 );
-                self.focus_active_editor(window, cx);
-            }
-            Err(e) => self.status = Some(e.into()),
-        }
-        cx.notify();
+                this.focus_active_editor(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Renames or moves a file that is not a note; embeds of it are updated.
     /// A name typed without an extension keeps the old one.
-    fn move_attachment(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+    fn move_attachment(
+        &mut self,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = to.rsplit('/').next().unwrap_or(to);
         let to = match from.rsplit_once('.') {
             Some((_, ext)) if !name.contains('.') && !name.is_empty() => format!("{to}.{ext}"),
@@ -268,67 +332,76 @@ impl Shell {
             cx.notify();
             return;
         }
-        match self.run_tool(
+        let from = from.to_string();
+        self.tool_in_background(
+            format!("Moving {from}…"),
             |server, args| server.move_file_for_app(args),
             json!({ "source": from, "destination": to }),
-        ) {
-            Ok(data) => {
+            move |this, result, _, _| {
+                let Ok(data) = result else { return };
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
-                self.bookmarks_moved(from, &to);
-                self.rebuild_tree();
-                self.reveal(&to);
-                self.status = Some(
+                this.bookmarks_moved(&from, &to);
+                this.rebuild_tree();
+                this.reveal(&to);
+                this.status = Some(
                     format!(
                         "Moved to {to}; updated links in {}.",
                         plural(updated, "note")
                     )
                     .into(),
                 );
-            }
-            Err(e) => self.status = Some(e.into()),
-        }
-        cx.notify();
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn delete_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !is_note(path) {
-            match self.run_tool(
+        let path = path.to_string();
+        if !is_note(&path) {
+            self.tool_in_background(
+                format!("Deleting {path}…"),
                 |server, args| server.delete_file_for_app(args),
                 json!({ "path": path }),
-            ) {
-                Ok(_) => {
-                    self.rebuild_tree();
-                    self.status = Some(
-                        format!("Deleted {path} (rustnotes recovery list can restore it).").into(),
-                    );
-                }
-                Err(e) => self.status = Some(e.into()),
-            }
-            self.focus_active_editor(window, cx);
-            cx.notify();
+                move |this, result, window, cx| {
+                    if result.is_ok() {
+                        this.rebuild_tree();
+                        this.status = Some(
+                            format!("Deleted {path} (rustnotes recovery list can restore it).")
+                                .into(),
+                        );
+                    }
+                    this.focus_active_editor(window, cx);
+                },
+                window,
+                cx,
+            );
             return;
         }
-        match self.tool(
-            "obsidian_delete_note",
+        self.tool_in_background(
+            format!("Deleting {path}…"),
+            |server, args| server.call_tool("obsidian_delete_note", args),
             json!({ "path": path, "mode": "trash", "reason": "Deleted in RustNotes" }),
-        ) {
-            Ok(_) => {
-                self.workspace.remove(path);
-                self.docs.remove(path);
-                self.rebuild_tree();
-                self.status = Some(
+            move |this, result, window, cx| {
+                if result.is_err() {
+                    return;
+                }
+                this.workspace.remove(&path);
+                this.docs.remove(&path);
+                this.rebuild_tree();
+                this.status = Some(
                     format!("Moved {path} to the trash (rustnotes recovery list can restore it).")
                         .into(),
                 );
-                if let Some(p) = self.workspace.active_path().map(str::to_string) {
-                    self.ensure_doc(&p, window, cx);
+                if let Some(p) = this.workspace.active_path().map(str::to_string) {
+                    this.ensure_doc(&p, window, cx);
                 }
-                self.focus_active_editor(window, cx);
-            }
-            Err(e) => self.status = Some(e.into()),
-        }
-        cx.notify();
+                this.focus_active_editor(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Open notes inside `folder`.
@@ -352,36 +425,38 @@ impl Shell {
         if to.is_empty() || to == from {
             return;
         }
-        let open = self.open_under(from);
         // Links anywhere may be rewritten, so save every unsaved note first.
         let all: Vec<String> = self.docs.keys().cloned().collect();
         if !all.iter().all(|p| self.settle(p)) {
             cx.notify();
             return;
         }
-        match self.run_tool(
+        let from = from.to_string();
+        self.tool_in_background(
+            format!("Moving {from}…"),
             |server, args| server.move_folder_for_app(args),
             json!({ "source": from, "destination": to }),
-        ) {
-            Ok(data) => {
+            move |this, result, window, cx| {
+                let Ok(data) = result else { return };
                 let to = data["destination"].as_str().unwrap_or(&to).to_string();
-                if let Some(store) = &self.recovery {
-                    let _ = store.rename_folder(from, &to);
+                if let Some(store) = &this.recovery {
+                    let _ = store.rename_folder(&from, &to);
                 }
                 let renamed = |p: &str| format!("{to}{}", &p[from.len()..]);
-                for old in open {
+                // Notes opened meanwhile count too.
+                for old in this.open_under(&from) {
                     let new = renamed(&old);
-                    self.workspace.rename(&old, &new);
-                    if let Some(mut doc) = self.docs.remove(&old) {
+                    this.workspace.rename(&old, &new);
+                    if let Some(mut doc) = this.docs.remove(&old) {
                         doc.doc.set_path(new.clone());
-                        self.docs.insert(new.clone(), doc);
-                        self.recheck(&new, window, cx);
+                        this.docs.insert(new.clone(), doc);
+                        this.recheck(&new, window, cx);
                     }
                 }
-                self.bookmarks_moved(from, &to);
+                this.bookmarks_moved(&from, &to);
                 let prefix = format!("{from}/");
-                let expanded: Vec<String> = self.expanded.drain().collect();
-                self.expanded = expanded
+                let expanded: Vec<String> = this.expanded.drain().collect();
+                this.expanded = expanded
                     .into_iter()
                     .map(|p| {
                         if p == from || p.starts_with(&prefix) {
@@ -393,11 +468,11 @@ impl Shell {
                     .collect();
                 // Open notes elsewhere whose links changed were saved first,
                 // so they are clean and reload on the next poll.
-                self.rebuild_tree();
-                self.reveal(&to);
+                this.rebuild_tree();
+                this.reveal(&to);
                 let files = data["moved_files"].as_u64().unwrap_or(0);
                 let updated = data["updated_backlinks"].as_array().map_or(0, Vec::len);
-                self.status = Some(
+                this.status = Some(
                     format!(
                         "Moved {from} to {to} ({}); updated links in {}.",
                         plural(files as usize, "file"),
@@ -405,11 +480,11 @@ impl Shell {
                     )
                     .into(),
                 );
-                self.focus_active_editor(window, cx);
-            }
-            Err(e) => self.status = Some(e.into()),
-        }
-        cx.notify();
+                this.focus_active_editor(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     pub(super) fn delete_folder(
@@ -418,35 +493,37 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.run_tool(
+        let path = path.to_string();
+        self.tool_in_background(
+            format!("Deleting {path}…"),
             |server, args| server.delete_folder_for_app(args),
             json!({ "path": path, "reason": "Deleted in RustNotes" }),
-        ) {
-            Ok(data) => {
-                for p in self.open_under(path) {
-                    self.workspace.remove(&p);
-                    self.docs.remove(&p);
+            move |this, result, window, cx| {
+                let Ok(data) = result else { return };
+                for p in this.open_under(&path) {
+                    this.workspace.remove(&p);
+                    this.docs.remove(&p);
                 }
                 let prefix = format!("{path}/");
-                self.expanded
-                    .retain(|d| d != path && !d.starts_with(&prefix));
-                self.rebuild_tree();
+                this.expanded
+                    .retain(|d| *d != path && !d.starts_with(&prefix));
+                this.rebuild_tree();
                 let files = data["deleted_files"].as_u64().unwrap_or(0);
-                self.status = Some(
+                this.status = Some(
                     format!(
                         "Moved {path} ({}) to the trash (rustnotes recovery list can restore it).",
                         plural(files as usize, "file")
                     )
                     .into(),
                 );
-                if let Some(p) = self.workspace.active_path().map(str::to_string) {
-                    self.ensure_doc(&p, window, cx);
+                if let Some(p) = this.workspace.active_path().map(str::to_string) {
+                    this.ensure_doc(&p, window, cx);
                 }
-                self.focus_active_editor(window, cx);
-            }
-            Err(e) => self.status = Some(e.into()),
-        }
-        cx.notify();
+                this.focus_active_editor(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Creates `path` and any missing parents, reporting errors to the caller.

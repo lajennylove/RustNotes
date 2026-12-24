@@ -174,12 +174,16 @@ impl Shell {
         }
     }
 
-    /// Rereads shown bases that changed on disk. True if any did.
-    pub(super) fn check_bases(&mut self) -> bool {
+    /// Rereads shown bases whose file times in `stamps` changed. True if
+    /// any did.
+    pub(super) fn check_bases(
+        &mut self,
+        stamps: &std::collections::HashMap<String, super::Stamp>,
+    ) -> bool {
         let shown = self.workspace.open_paths();
         let mut changed = false;
         for (path, doc) in self.bases.iter_mut() {
-            if !shown.contains(&path.as_str()) || super::stamp(&self.vault, path) == doc.stamp {
+            if !shown.contains(&path.as_str()) || stamps.get(path).is_none_or(|s| *s == doc.stamp) {
                 continue;
             }
             match BaseDoc::load(&self.vault, path) {

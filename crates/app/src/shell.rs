@@ -255,6 +255,9 @@ pub struct Shell {
     /// Embedded MCP server: journaled move/delete with link updates. `None`
     /// when the folder has no `.obsidian` (file actions are then off).
     server: Option<Arc<mcp::Server>>,
+    /// A move, rename or delete is running on the background executor
+    /// (`Shell::tool_in_background`); autosaves wait for it.
+    file_action: bool,
     tree: FileTree,
     rows: Vec<Row>,
     expanded: HashSet<String>,
@@ -318,7 +321,10 @@ pub struct Shell {
     _subscriptions: Vec<Subscription>,
 }
 
-fn stamp(vault: &vault::Vault, path: &str) -> Option<(u64, Option<SystemTime>)> {
+/// A file's size and modification time, as [`stamp`] reads them.
+type Stamp = Option<(u64, Option<SystemTime>)>;
+
+fn stamp(vault: &vault::Vault, path: &str) -> Stamp {
     let meta = std::fs::metadata(vault.resolve(path).ok()?).ok()?;
     Some((meta.len(), meta.modified().ok()))
 }
@@ -486,6 +492,7 @@ impl Shell {
             vault,
             live,
             server,
+            file_action: false,
             tree: FileTree::build([], []),
             rows: Vec::new(),
             expanded: HashSet::new(),
@@ -745,7 +752,6 @@ impl Shell {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths: Vec<String> = self.docs.keys().cloned().collect();
-        let mut changed = false;
         for path in &paths {
             self.save_in_background(path, false, cx);
         }
@@ -756,22 +762,35 @@ impl Shell {
             let vault = self.vault.clone();
             // Obsidian may change bookmarks.json while both are open.
             let marks = self.side == Side::Bookmarks && self.sidebar;
+            // Shown tables, canvases and bases are checked the same way.
+            let others: Vec<String> = self
+                .workspace
+                .open_paths()
+                .into_iter()
+                .filter(|p| {
+                    self.csvs.contains_key(*p)
+                        || self.canvases.contains_key(*p)
+                        || self.bases.contains_key(*p)
+                })
+                .map(str::to_string)
+                .collect();
             let task = cx.background_spawn(async move {
-                let stamps = paths
-                    .into_iter()
-                    .map(|p| {
-                        let s = stamp(&vault, &p);
-                        (p, s)
-                    })
-                    .collect::<Vec<_>>();
+                let look = |p: String| {
+                    let s = stamp(&vault, &p);
+                    (p, s)
+                };
+                let stamps = paths.into_iter().map(look).collect::<Vec<_>>();
+                let others = others.into_iter().map(look).collect::<HashMap<_, _>>();
                 let marks = marks.then(|| bookmarks::bookmarks_stamp(&vault));
-                (stamps, marks)
+                (stamps, others, marks)
             });
             cx.spawn_in(window, async move |this, cx| {
-                let (stamps, marks) = task.await;
+                let (stamps, others, marks) = task.await;
                 let _ = this.update_in(cx, |s, window, cx| {
                     s.checking_disk = false;
-                    let mut changed = false;
+                    let mut changed = s.check_canvases(&others);
+                    changed |= s.check_csvs(&others);
+                    changed |= s.check_bases(&others);
                     if let Some(stamp) = marks {
                         changed |= s.refresh_bookmarks_at(stamp);
                     }
@@ -790,27 +809,20 @@ impl Shell {
         if self.live.generation() != self.seen_generation {
             self.rebuild_tree_in_background(cx);
         }
-        changed |= self.check_canvases();
-        changed |= self.check_csvs();
-        changed |= self.check_bases();
         self.save_session();
-        if changed {
-            cx.notify();
-        }
     }
 
-    /// Autosaves `path` on the background executor if due: the editor
-    /// keeps taking keys while a network share writes. Edits made meanwhile
-    /// stay unsaved and are saved by a later tick.
     /// Saves `path` on the background executor: autosave once typing has
     /// stopped, or at once when `now` (Save). The UI thread never waits on
     /// the disk, which on a network share can stall for minutes. A Save
     /// while a save is running makes the next tick save again.
     fn save_in_background(&mut self, path: &str, now: bool, cx: &mut Context<Self>) {
+        let file_action = self.file_action;
         let Some(open) = self.docs.get_mut(path) else {
             return;
         };
-        if open.saving {
+        // While a file action runs, a note may be moving: save it after.
+        if open.saving || file_action {
             if now && open.doc.is_dirty() {
                 open.last_edit = Instant::now().checked_sub(AUTOSAVE_AFTER);
             }

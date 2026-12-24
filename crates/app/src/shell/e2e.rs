@@ -18,11 +18,32 @@ const NOTE: &str = "Note.md";
 impl Harness {
     /// A vault with one note, `text`, open in Live Preview.
     fn new(text: &str, cx: &mut TestAppContext) -> Harness {
+        Self::build(text, false, cx)
+    }
+
+    /// With the embedded MCP server, so file actions work.
+    fn with_server(text: &str, cx: &mut TestAppContext) -> Harness {
+        Self::build(text, true, cx)
+    }
+
+    fn build(text: &str, with_server: bool, cx: &mut TestAppContext) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".obsidian")).unwrap();
         std::fs::write(dir.path().join(NOTE), text).unwrap();
         let vault = vault::Vault::open(dir.path()).unwrap();
-        let live = Arc::new(live::LiveVault::open(dir.path(), live::Options::default()).unwrap());
+        let (server, live) = if with_server {
+            let server = mcp::Server::with_options(
+                vec![(super::files::VAULT_ID.into(), dir.path().to_path_buf())],
+                live::Options::default(),
+            )
+            .unwrap();
+            server.recover_in_background();
+            let live = server.live(super::files::VAULT_ID).unwrap();
+            (Some(Arc::new(server)), live)
+        } else {
+            let live = live::LiveVault::open(dir.path(), live::Options::default()).unwrap();
+            (None, Arc::new(live))
+        };
         let prepared = Prepared {
             vault,
             source_mode: false,
@@ -30,7 +51,7 @@ impl Harness {
             session_file: None,
             session: None,
             recovery: None,
-            server: None,
+            server,
             live,
             warning: None,
         };
@@ -762,4 +783,24 @@ fn every_tree_row_can_be_shown_in_the_file_manager(cx: &mut TestAppContext) {
             path.split('/').fold(root.clone(), |p, part| p.join(part))
         );
     }
+}
+
+#[gpui::test]
+fn renames_run_in_the_background_and_follow_the_open_tab(cx: &mut TestAppContext) {
+    let mut h = Harness::with_server("# Note\n", cx);
+    h.shell.update_in(&mut h.cx, |s, window, cx| {
+        s.move_file(NOTE, "Renamed", window, cx);
+        // The window keeps going while the journaled move runs.
+        assert!(s.file_action);
+    });
+    h.cx.run_until_parked();
+    let dir = h._dir.path().to_path_buf();
+    assert!(dir.join("Renamed.md").exists());
+    assert!(!dir.join(NOTE).exists());
+    h.cx.read(|cx| {
+        let s = h.shell.read(cx);
+        assert!(!s.file_action);
+        assert_eq!(s.workspace.active_path(), Some("Renamed.md"));
+        assert!(s.docs.contains_key("Renamed.md"));
+    });
 }

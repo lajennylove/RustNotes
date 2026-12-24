@@ -63,6 +63,10 @@ pub(super) struct CsvDoc {
     focus: Option<FocusHandle>,
     /// The table's sideways scroll (rows scroll in `scroll`).
     hscroll: ScrollHandle,
+    /// Text shown but not yet handed to a write (see `csv_write`).
+    pending: Option<String>,
+    /// A write is running on the background executor.
+    writing: bool,
 }
 
 /// The sideways scroll offset (≥ 0) that shows the cell from `left` to
@@ -158,6 +162,8 @@ impl CsvDoc {
             scroll: UniformListScrollHandle::new(),
             focus: None,
             hscroll: ScrollHandle::new(),
+            pending: None,
+            writing: false,
         };
         doc.set_text(path, text);
         Ok(doc)
@@ -193,17 +199,26 @@ impl Shell {
         }
     }
 
-    /// Reloads shown tables that changed on disk. True if any did.
-    pub(super) fn check_csvs(&mut self) -> bool {
+    /// Reloads shown tables whose file times in `stamps` changed, unless
+    /// a cell is being edited or our own write is still on its way. True if
+    /// any did.
+    pub(super) fn check_csvs(
+        &mut self,
+        stamps: &std::collections::HashMap<String, super::Stamp>,
+    ) -> bool {
         let shown = self.workspace.open_paths();
         let editing = self.csv_edit.as_ref().map(|e| e.path.clone());
         let vault = self.vault.clone();
         let mut changed = false;
         for (path, doc) in self.csvs.iter_mut() {
-            if !shown.contains(&path.as_str()) || editing.as_deref() == Some(path.as_str()) {
+            if !shown.contains(&path.as_str())
+                || editing.as_deref() == Some(path.as_str())
+                || doc.writing
+                || doc.pending.is_some()
+            {
                 continue;
             }
-            if super::stamp(&vault, path) != doc.stamp {
+            if stamps.get(path).is_some_and(|s| *s != doc.stamp) {
                 match CsvDoc::load(&vault, path) {
                     Ok(fresh) => {
                         doc.etag = fresh.etag;
@@ -235,39 +250,100 @@ impl Shell {
         }
     }
 
-    /// Applies an edit computed from the table and writes the file.
-    fn csv_change(&mut self, path: &str, edit: impl FnOnce(&Table, &str) -> Option<String>) {
-        let vault = self.vault.clone();
+    /// Applies an edit computed from the table: shown at once, written on
+    /// the background executor (a network share takes a second or more).
+    fn csv_change(
+        &mut self,
+        path: &str,
+        edit: impl FnOnce(&Table, &str) -> Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(doc) = self.csvs.get_mut(path) else {
             return;
         };
         let Some(text) = edit(&doc.table, &doc.text) else {
             return;
         };
-        match vault.write(path, text.as_bytes(), Some(&doc.etag)) {
-            Ok(etag) => {
-                doc.etag = etag;
-                doc.stamp = super::stamp(&vault, path);
-                doc.set_text(path, text);
-                self.live.refresh_paths(&[path]);
-            }
-            Err(e) => {
-                self.status = Some(
-                    match e {
-                        vault::VaultError::Conflict { .. } => {
-                            format!("{path} changed on disk; reloaded it, the edit was not saved.")
-                        }
-                        e => format!("Cannot save {path}: {e}"),
-                    }
-                    .into(),
-                );
-                if let Ok(fresh) = CsvDoc::load(&vault, path) {
-                    doc.etag = fresh.etag;
-                    doc.stamp = fresh.stamp;
-                    doc.set_text(path, fresh.text);
+        doc.set_text(path, text.clone());
+        doc.pending = Some(text);
+        self.csv_write(path, cx);
+        cx.notify();
+    }
+
+    /// Writes the table's newest text if no write is running. Writes go one
+    /// at a time, each checked against the etag the previous one left, so
+    /// quick edits are written in order and only the latest text is.
+    fn csv_write(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(doc) = self.csvs.get_mut(path) else {
+            return;
+        };
+        if doc.writing {
+            return;
+        }
+        let Some(text) = doc.pending.take() else {
+            return;
+        };
+        doc.writing = true;
+        let (vault, live, rel, etag) = (
+            self.vault.clone(),
+            self.live.clone(),
+            path.to_string(),
+            doc.etag.clone(),
+        );
+        let task = cx.background_spawn(async move {
+            match vault.write(&rel, text.as_bytes(), Some(&etag)) {
+                Ok(etag) => {
+                    live.refresh_paths(&[&rel]);
+                    Ok((etag, super::stamp(&vault, &rel)))
+                }
+                // The file as it is now, to show instead (`CsvDoc` stays on
+                // the UI thread).
+                Err(e) => {
+                    let fresh = vault.read(&rel).ok().and_then(|c| {
+                        String::from_utf8(c.bytes)
+                            .ok()
+                            .map(|text| (text, c.etag, super::stamp(&vault, &rel)))
+                    });
+                    Err((e, fresh))
                 }
             }
-        }
+        });
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let written = task.await;
+            let _ = this.update(cx, |s, cx| {
+                let Some(doc) = s.csvs.get_mut(&path) else {
+                    return;
+                };
+                doc.writing = false;
+                match written {
+                    Ok((etag, stamp)) => {
+                        doc.etag = etag;
+                        doc.stamp = stamp;
+                        s.csv_write(&path, cx);
+                    }
+                    Err((e, fresh)) => {
+                        s.status = Some(
+                            match e {
+                                vault::VaultError::Conflict { .. } => format!(
+                                    "{path} changed on disk; reloaded it, the edit was not saved."
+                                ),
+                                e => format!("Cannot save {path}: {e}"),
+                            }
+                            .into(),
+                        );
+                        doc.pending = None;
+                        if let Some((text, etag, stamp)) = fresh {
+                            doc.etag = etag;
+                            doc.stamp = stamp;
+                            doc.set_text(&path, text);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn csv_start_edit(
@@ -326,9 +402,11 @@ impl Shell {
         };
         if keep {
             let value = edit.input.read(cx).value().to_string();
-            self.csv_change(&edit.path, |t, text| {
-                t.set(text, edit.row, edit.column, &value)
-            });
+            self.csv_change(
+                &edit.path,
+                |t, text| t.set(text, edit.row, edit.column, &value),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -504,7 +582,7 @@ impl Shell {
                 .get(&p)
                 .and_then(|d| d.selected)
                 .map_or(usize::MAX, |(r, _)| r + 1);
-            this.csv_change(&p, |t, text| Some(t.insert_row(text, at)));
+            this.csv_change(&p, |t, text| Some(t.insert_row(text, at)), cx);
             cx.notify();
         });
         let p = path.to_string();
@@ -514,20 +592,20 @@ impl Shell {
                 .get(&p)
                 .map(|d| d.selected.map_or(d.table.columns(), |(_, c)| c + 1))
                 .unwrap_or(0);
-            this.csv_change(&p, |t, text| Some(t.insert_column(text, at)));
+            this.csv_change(&p, |t, text| Some(t.insert_column(text, at)), cx);
             cx.notify();
         });
         let p = path.to_string();
         let remove_row = cx.listener(move |this, _, _, cx| {
             if let Some((r, _)) = this.csvs.get(&p).and_then(|d| d.selected) {
-                this.csv_change(&p, |t, text| t.remove_row(text, r));
+                this.csv_change(&p, |t, text| t.remove_row(text, r), cx);
             }
             cx.notify();
         });
         let p = path.to_string();
         let remove_column = cx.listener(move |this, _, _, cx| {
             if let Some((_, c)) = this.csvs.get(&p).and_then(|d| d.selected) {
-                this.csv_change(&p, |t, text| Some(t.remove_column(text, c)));
+                this.csv_change(&p, |t, text| Some(t.remove_column(text, c)), cx);
             }
             cx.notify();
         });

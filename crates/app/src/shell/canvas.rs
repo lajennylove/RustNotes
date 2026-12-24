@@ -170,8 +170,9 @@ impl Shell {
         }
     }
 
-    /// Reloads shown canvases that changed on disk. True if any did.
-    pub(super) fn check_canvases(&mut self) -> bool {
+    /// Reloads shown canvases whose file times in `stamps` (read off the UI
+    /// thread) changed. True if any did.
+    pub(super) fn check_canvases(&mut self, stamps: &HashMap<String, super::Stamp>) -> bool {
         let shown = self.workspace.open_paths();
         let mut changed = false;
         let vault = self.vault.clone();
@@ -179,7 +180,7 @@ impl Shell {
             if doc.drag.is_some() || !shown.contains(&path.as_str()) {
                 continue;
             }
-            if super::stamp(&vault, path) != doc.stamp {
+            if stamps.get(path).is_some_and(|s| *s != doc.stamp) {
                 if let Err(e) = doc.reload(&vault, path) {
                     self.status = Some(e.into());
                 }
